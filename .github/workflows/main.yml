@@ -31,17 +31,35 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Find Android Project
+        run: |
+          SETTINGS_FILE=$(find . -maxdepth 5 \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -not -path './.git/*' | head -n 1)
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: settings.gradle not found"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project found: $PROJECT_DIR"
+
       - name: Create Gradle Wrapper
-        working-directory: OLD-APP
-        run: gradle wrapper --gradle-version 9.3.1
+        run: |
+          cd "$PROJECT_DIR"
+          gradle wrapper --gradle-version 9.3.1
+          chmod +x gradlew
 
-      - name: Build APK
-        working-directory: OLD-APP
-        run: ./gradlew assembleDebug
+      - name: Build Debug APK
+        run: |
+          cd "$PROJECT_DIR"
+          ./gradlew assembleDebug
 
-      - name: Upload APK
+      - name: Upload APK Files
         uses: actions/upload-artifact@v4
         with:
           name: Android-APK-Files
-          path: OLD-APP/**/build/outputs/apk/debug/*.apk
+          path: '**/build/outputs/apk/debug/*.apk'
           if-no-files-found: error
