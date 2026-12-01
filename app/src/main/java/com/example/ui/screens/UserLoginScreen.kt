@@ -3,7 +3,10 @@ package com.example.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.rememberAsyncImagePainter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,7 +91,12 @@ fun UserLoginScreen(
 ) {
     val context = LocalContext.current
     val settings by viewModel.shopSettings.collectAsStateWithLifecycle()
+    val adminConfig by viewModel.adminGlobalConfig.collectAsStateWithLifecycle()
+    val adminLogoPath by viewModel.adminBrandLogoPath.collectAsStateWithLifecycle()
     val activeTheme = getAppThemeOption(settings.appTheme)
+    val effectiveBrandName = adminConfig?.brandAppName?.takeIf { it.isNotBlank() }
+        ?: settings.shopName.takeIf { it.isNotBlank() }
+        ?: "TILES AND MARBLES"
 
     val adminPhone = remember { LicenseManager.getAdminPhone(context) }
     val usersList by viewModel.repository.allUsers.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -138,7 +146,7 @@ fun UserLoginScreen(
                 title = {
                     Column {
                         Text(
-                            text = if (settings.shopName.isNotBlank()) settings.shopName else "TILES AND MARBLES",
+                            text = effectiveBrandName,
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp,
                             color = PureWhite
@@ -180,22 +188,32 @@ fun UserLoginScreen(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(62.dp)
+                            .size(68.dp)
                             .clip(CircleShape)
                             .background(activeTheme.accent)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = null,
-                            tint = activeTheme.accentText,
-                            modifier = Modifier.size(34.dp)
-                        )
+                        val displayLogo = adminLogoPath ?: settings.logoUri
+                        if (!displayLogo.isNullOrBlank()) {
+                            Image(
+                                painter = rememberAsyncImagePainter(displayLogo),
+                                contentDescription = effectiveBrandName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = activeTheme.accentText,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Text(
-                        text = if (settings.shopName.isNotBlank()) settings.shopName else "TILES AND MARBLES",
+                        text = effectiveBrandName,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
                         color = PureWhite,

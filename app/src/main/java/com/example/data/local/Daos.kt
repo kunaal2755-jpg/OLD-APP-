@@ -101,6 +101,9 @@ interface TileProductDao {
 
     @Query("DELETE FROM tile_products WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM tile_products")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -122,6 +125,9 @@ interface CustomerDao {
 
     @Query("DELETE FROM customers WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM customers")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -164,6 +170,9 @@ interface OrderDao {
 
     @Query("DELETE FROM orders WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM orders")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -197,6 +206,9 @@ interface OrderItemDao {
 
     @Query("DELETE FROM order_items WHERE orderId = :orderId")
     suspend fun deleteItemsForOrder(orderId: Long)
+
+    @Query("DELETE FROM order_items")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -224,6 +236,9 @@ interface OrderDeliveryDao {
 
     @Query("DELETE FROM order_deliveries WHERE orderId = :orderId")
     suspend fun deleteForOrder(orderId: Long)
+
+    @Query("DELETE FROM order_deliveries")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -245,6 +260,9 @@ interface OrderReturnExchangeDao {
 
     @Query("DELETE FROM order_return_exchanges WHERE orderId = :orderId")
     suspend fun deleteForOrder(orderId: Long)
+
+    @Query("DELETE FROM order_return_exchanges")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -260,6 +278,9 @@ interface StockMovementDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(list: List<com.example.data.model.StockMovement>)
+
+    @Query("DELETE FROM stock_movements")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -353,6 +374,18 @@ interface StaffDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAllSettlements(list: List<com.example.data.model.StaffMonthlySettlement>)
+
+    @Query("DELETE FROM staff_members")
+    suspend fun clearAllStaff()
+
+    @Query("DELETE FROM staff_attendance")
+    suspend fun clearAllAttendance()
+
+    @Query("DELETE FROM staff_payments")
+    suspend fun clearAllPayments()
+
+    @Query("DELETE FROM staff_monthly_settlements")
+    suspend fun clearAllSettlements()
 }
 
 @Dao

@@ -31,9 +31,11 @@ data class CatalogPdfConfig(
     val showQualityAndDescription: Boolean = true,
     val showPrice: Boolean = true,
     val selectedCategory: String = "ALL", // "ALL" or specific size like "12x18", "2x4", etc.
-    val itemsPerPage: Int = 4, // 2 (Large), 4 (Standard), 6 (Compact)
-    val imageHeightPercent: Int = 100, // 60..150 % image area height multiplier
-    val imageWidthPercent: Int = 100, // 60..120 % image render width multiplier
+    val itemsPerPage: Int = 4, // 1 (Full Page), 2 (Large), 4 (Standard), 6 (Compact)
+    val imageHeightPercent: Int = 100, // Unlimited % image height multiplier
+    val imageWidthPercent: Int = 100, // Unlimited % image width multiplier
+    val customImageWidthPt: Float = 0f, // > 0 overrides image width directly in PDF points
+    val customImageHeightPt: Float = 0f, // > 0 overrides image height directly in PDF points
     val imageFitOverride: String = "RULE" // "RULE", "FIT_BOX", "CENTER_CROP"
 )
 
@@ -110,13 +112,15 @@ object TileSampleCatalogPdfGenerator {
         val pdfSizeConfig = PdfSizeDisplayConfig.fromJson(settings.pdfSizeDisplayConfigJson)
 
         val safeItemsPerPage = when (config.itemsPerPage) {
+            1 -> 1
             2 -> 2
             6 -> 6
             else -> 4
         }
-        val columns = if (safeItemsPerPage == 2) 1 else 2
+        val columns = if (safeItemsPerPage <= 2) 1 else 2
         val rows = safeItemsPerPage / columns
         val maxDecodeDim = when (safeItemsPerPage) {
+            1 -> 720
             2 -> 520
             6 -> 320
             else -> 400
@@ -141,8 +145,8 @@ object TileSampleCatalogPdfGenerator {
         val pdfDocument = PdfDocument()
         try {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            val heightMult = (config.imageHeightPercent.coerceIn(60, 150) / 100f)
-            val widthMult = (config.imageWidthPercent.coerceIn(60, 120) / 100f)
+            val heightMult = (config.imageHeightPercent.coerceAtLeast(10) / 100f)
+            val widthMult = (config.imageWidthPercent.coerceAtLeast(10) / 100f)
 
             for (pageIndex in 0 until pagesCount) {
                 val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageIndex + 1).create()
@@ -237,74 +241,85 @@ object TileSampleCatalogPdfGenerator {
                             paint.style = Paint.Style.FILL
 
                             val isCompact = safeItemsPerPage == 6
-                            val isLarge = safeItemsPerPage == 2
+                            val isLarge = safeItemsPerPage <= 2
                             val pad = if (isCompact) 7f else 10f
 
-                            // Calculate dynamic image box area respecting user height slider while guaranteeing room for details
-                            val minDetailsHeight = if (isCompact) 86f else if (isLarge) 108f else 104f
+                            // Calculate dynamic image area honoring unlimited user width/height while safely staying inside page bounds
+                            val minDetailsHeight = if (isCompact) 80f else if (safeItemsPerPage == 1) 116f else if (isLarge) 104f else 98f
                             val baseImgHeight = when (safeItemsPerPage) {
-                                2 -> 185f
-                                6 -> 104f
-                                else -> 142f
+                                1 -> 460f
+                                2 -> 195f
+                                6 -> 106f
+                                else -> 148f
                             }
                             val maxPossibleImgHeight = (cardHeight - minDetailsHeight - pad * 2f).coerceAtLeast(64f)
-                            val imgAreaHeight = (baseImgHeight * heightMult).coerceIn(64f, maxPossibleImgHeight)
+                            val desiredHeight = when {
+                                config.customImageHeightPt > 0f -> config.customImageHeightPt
+                                resolved.customPdfHeightPt > 0f -> resolved.customPdfHeightPt
+                                else -> baseImgHeight * heightMult
+                            }
+                            val imgAreaHeight = desiredHeight.coerceIn(32f, maxPossibleImgHeight)
                             val imgAreaLeft = cardLeft + pad
                             val imgAreaTop = cardTop + pad
                             val imgAreaWidth = (cardWidth - pad * 2f).coerceAtLeast(60f)
 
                             if (config.showPhoto) {
-                                // Image panel background
-                                paint.color = Color.rgb(241, 245, 249)
-                                canvas.drawRoundRect(
-                                    RectF(imgAreaLeft, imgAreaTop, imgAreaLeft + imgAreaWidth, imgAreaTop + imgAreaHeight),
-                                    6f,
-                                    6f,
-                                    paint
-                                )
+                                // Clean borderless tile rendering — NO outer grey box, NO drop shadow, NO stroke border around photo!
+                                val maxAllowedW = imgAreaWidth.coerceAtLeast(32f)
+                                val maxAllowedH = imgAreaHeight.coerceAtLeast(32f)
+                                val ratio = resolved.renderAspectRatioWtoH.coerceIn(0.05f, 20f)
 
-                                val maxAllowedW = (imgAreaWidth - 8f).coerceAtLeast(36f)
-                                val maxAllowedH = (imgAreaHeight - 8f).coerceAtLeast(36f)
-                                val ratio = resolved.renderAspectRatioWtoH.coerceIn(0.35f, 3.0f)
-                                val effectiveScale = (resolved.scaleFactor * widthMult).coerceIn(0.40f, 1.0f)
-                                val targetW = maxAllowedW * effectiveScale
-                                val targetH = maxAllowedH * effectiveScale
+                                val explicitW = when {
+                                    config.customImageWidthPt > 0f -> config.customImageWidthPt
+                                    resolved.customPdfWidthPt > 0f -> resolved.customPdfWidthPt
+                                    else -> 0f
+                                }
+                                val explicitH = when {
+                                    config.customImageHeightPt > 0f -> config.customImageHeightPt
+                                    resolved.customPdfHeightPt > 0f -> resolved.customPdfHeightPt
+                                    else -> 0f
+                                }
 
                                 var renderW: Float
                                 var renderH: Float
-                                if (targetW / targetH > ratio) {
-                                    renderH = targetH
-                                    renderW = renderH * ratio
+                                if (explicitW > 0f && explicitH > 0f) {
+                                    renderW = explicitW.coerceIn(24f, maxAllowedW)
+                                    renderH = explicitH.coerceIn(24f, maxAllowedH)
+                                } else if (explicitW > 0f) {
+                                    renderW = explicitW.coerceIn(24f, maxAllowedW)
+                                    renderH = (renderW / ratio).coerceIn(24f, maxAllowedH)
+                                } else if (explicitH > 0f) {
+                                    renderH = explicitH.coerceIn(24f, maxAllowedH)
+                                    renderW = (renderH * ratio).coerceIn(24f, maxAllowedW)
                                 } else {
-                                    renderW = targetW
-                                    renderH = renderW / ratio
+                                    val effectiveScaleW = (resolved.scaleFactor * widthMult).coerceAtLeast(0.10f)
+                                    val effectiveScaleH = (resolved.scaleFactor * heightMult).coerceAtLeast(0.10f)
+                                    val targetW = (maxAllowedW * effectiveScaleW).coerceIn(24f, maxAllowedW)
+                                    val targetH = (maxAllowedH * effectiveScaleH).coerceIn(24f, maxAllowedH)
+                                    if (targetW / targetH > ratio) {
+                                        renderH = targetH
+                                        renderW = renderH * ratio
+                                    } else {
+                                        renderW = targetW
+                                        renderH = renderW / ratio
+                                    }
+                                    if (renderW > maxAllowedW) {
+                                        val s = maxAllowedW / renderW
+                                        renderW *= s
+                                        renderH *= s
+                                    }
+                                    if (renderH > maxAllowedH) {
+                                        val s = maxAllowedH / renderH
+                                        renderW *= s
+                                        renderH *= s
+                                    }
+                                    renderW = renderW.coerceIn(24f, maxAllowedW)
+                                    renderH = renderH.coerceIn(24f, maxAllowedH)
                                 }
-
-                                if (renderW > maxAllowedW) {
-                                    val s = maxAllowedW / renderW
-                                    renderW *= s
-                                    renderH *= s
-                                }
-                                if (renderH > maxAllowedH) {
-                                    val s = maxAllowedH / renderH
-                                    renderW *= s
-                                    renderH *= s
-                                }
-                                renderW = renderW.coerceIn(32f, maxAllowedW)
-                                renderH = renderH.coerceIn(32f, maxAllowedH)
 
                                 val renderLeft = imgAreaLeft + (imgAreaWidth - renderW) / 2f
                                 val renderTop = imgAreaTop + (imgAreaHeight - renderH) / 2f
                                 val renderRect = RectF(renderLeft, renderTop, renderLeft + renderW, renderTop + renderH)
-
-                                // Subtle drop shadow
-                                paint.color = Color.rgb(203, 213, 225)
-                                canvas.drawRoundRect(
-                                    RectF(renderLeft + 2f, renderTop + 2f, renderLeft + renderW + 2f, renderTop + renderH + 2f),
-                                    4f,
-                                    4f,
-                                    paint
-                                )
 
                                 // Resolve fit mode (override or per-size rule)
                                 val effectiveFitMode = when (config.imageFitOverride) {
@@ -313,7 +328,7 @@ object TileSampleCatalogPdfGenerator {
                                     else -> resolved.imageFitMode
                                 }
 
-                                // Draw Tile Image with guaranteed immediate bitmap.recycle() to prevent OOM crash!
+                                // Draw Tile Image directly with ZERO box/frame around it + immediate bitmap.recycle() to prevent OOM
                                 var photoDrawn = false
                                 if (!product.photoUri.isNullOrBlank()) {
                                     val bitmap = loadBitmapSafely(context, product.photoUri, maxDecodeDim)
@@ -346,25 +361,8 @@ object TileSampleCatalogPdfGenerator {
                                 }
 
                                 if (!photoDrawn) {
-                                    paint.color = Color.rgb(238, 242, 246)
-                                    canvas.drawRoundRect(renderRect, 6f, 6f, paint)
-
-                                    paint.color = Color.rgb(203, 213, 225)
-                                    paint.style = Paint.Style.STROKE
-                                    paint.strokeWidth = 0.8f
-                                    canvas.drawRoundRect(renderRect, 6f, 6f, paint)
-
-                                    val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                        shader = LinearGradient(
-                                            renderLeft, renderTop,
-                                            renderLeft + renderW, renderTop + renderH,
-                                            Color.argb(80, 255, 255, 255),
-                                            Color.argb(0, 255, 255, 255),
-                                            Shader.TileMode.CLAMP
-                                        )
-                                    }
-                                    canvas.drawRoundRect(renderRect, 6f, 6f, sheenPaint)
-
+                                    paint.color = Color.rgb(241, 245, 249)
+                                    canvas.drawRoundRect(renderRect, 4f, 4f, paint)
                                     paint.style = Paint.Style.FILL
                                     paint.textAlign = Paint.Align.CENTER
                                     paint.color = Color.rgb(71, 85, 105)
@@ -372,13 +370,6 @@ object TileSampleCatalogPdfGenerator {
                                     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                                     canvas.drawText(resolved.sizeLabelForPdf.take(18), renderRect.centerX(), renderRect.centerY() + 3f, paint)
                                 }
-
-                                // Border around tile image
-                                paint.style = Paint.Style.STROKE
-                                paint.color = Color.rgb(148, 163, 184)
-                                paint.strokeWidth = 1f
-                                canvas.drawRoundRect(renderRect, 6f, 6f, paint)
-                                paint.style = Paint.Style.FILL
 
                                 // Dimension Badge at bottom of image
                                 if (resolved.showDimensionBadge && config.showSizeAndProportion) {

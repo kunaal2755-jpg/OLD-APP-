@@ -40,7 +40,7 @@ import com.example.data.model.StaffPayment
         com.example.data.model.OrderDeliveryLog::class,
         com.example.data.model.OrderReturnExchangeLog::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -242,6 +242,15 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_19_20 = object : androidx.room.migration.Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE shop_settings ADD COLUMN tilePreviewWidthPercent INTEGER NOT NULL DEFAULT 94")
+                db.execSQL("ALTER TABLE shop_settings ADD COLUMN tilePreviewHeightDp INTEGER NOT NULL DEFAULT 460")
+                db.execSQL("ALTER TABLE admin_global_config ADD COLUMN sessionCheckIntervalSeconds INTEGER NOT NULL DEFAULT 2")
+                db.execSQL("ALTER TABLE admin_global_config ADD COLUMN brandAppLogoUpdatedAt INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -249,7 +258,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "mourya_tiles.db"
                 )
-                    .addMigrations(MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19)
+                    .addMigrations(MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
                     .fallbackToDestructiveMigration()
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
@@ -268,96 +277,7 @@ abstract class AppDatabase : RoomDatabase() {
                                 database.sizePricingDao().insert(SizePricing(sizeName = "16x16", defaultPricePerBox = 420.0, defaultPiecesPerBox = 5))
                                 database.sizePricingDao().insert(SizePricing(sizeName = "8x12", defaultPricePerBox = 280.0, defaultPiecesPerBox = 8))
 
-                                // Pre-populate sample commercial tile catalog to jumpstart usability
-                                val p1 = TileProduct(
-                                    code = "MTM-101",
-                                    name = "Royal Statuario Gold Vitrified",
-                                    size = "2x4",
-                                    description = "High Gloss Porcelain Polished Slab",
-                                    piecesPerBox = 2,
-                                    stockPieces = 150 * 2, // 150 boxes
-                                    defaultSellingPrice = 780.0,
-                                    purchaseCost = 620.0
-                                )
-                                val p2 = TileProduct(
-                                    code = "MTM-102",
-                                    name = "Spanish Crema Onyx Marble Finish",
-                                    size = "2x4",
-                                    description = "Mirror Polished Double Charge",
-                                    piecesPerBox = 2,
-                                    stockPieces = 80 * 2,
-                                    defaultSellingPrice = 820.0,
-                                    purchaseCost = 650.0
-                                )
-                                val p3 = TileProduct(
-                                    code = "MTM-103",
-                                    name = "Classic Glossy Ceramic Wall Tile",
-                                    size = "12x18",
-                                    description = "Kitchen & Bathroom Wall Highlighter",
-                                    piecesPerBox = 6,
-                                    stockPieces = 200 * 6, // 200 boxes
-                                    defaultSellingPrice = 350.0,
-                                    purchaseCost = 280.0
-                                )
-                                val p4 = TileProduct(
-                                    code = "MTM-104",
-                                    name = "Dark Wood Plank Elevation Tile",
-                                    size = "12x18",
-                                    description = "Exterior Weatherproof Rustic Plank",
-                                    piecesPerBox = 6,
-                                    stockPieces = 9 * 6, // 9 boxes (Low Stock Alert!)
-                                    defaultSellingPrice = 380.0,
-                                    purchaseCost = 300.0
-                                )
-                                val p5 = TileProduct(
-                                    code = "MTM-105",
-                                    name = "Heavy Duty Anti-Skid Parking Tile",
-                                    size = "16x16",
-                                    description = "Full Body Vitrified Floor Paver",
-                                    piecesPerBox = 5,
-                                    stockPieces = 120 * 5,
-                                    defaultSellingPrice = 450.0,
-                                    purchaseCost = 360.0
-                                )
-                                database.tileProductDao().insert(p1)
-                                database.tileProductDao().insert(p2)
-                                database.tileProductDao().insert(p3)
-                                database.tileProductDao().insert(p4)
-                                database.tileProductDao().insert(p5)
-
-                                // Sample customer
-                                val c1 = Customer(
-                                    name = "Rajesh Sharma",
-                                    phone = "9823456780",
-                                    address = "Plot 42, Green Park Colony",
-                                    notes = "Home renovation project"
-                                )
-                                val c2 = Customer(
-                                    name = "Balaji Construction Ltd",
-                                    phone = "9412398765",
-                                    address = "Bypass Road, Near Toll Plaza",
-                                    notes = "Commercial Builder"
-                                )
-                                database.customerDao().insert(c1)
-                                database.customerDao().insert(c2)
-
-                                // Initial Stock Movements matching UI design
-                                database.stockMovementDao().insert(
-                                    com.example.data.model.StockMovement(
-                                        title = "12X18 (23019)",
-                                        description = "Initial Stock",
-                                        changeDisplay = "+50 bxs, 0 pcs",
-                                        isPositive = true
-                                    )
-                                )
-                                database.stockMovementDao().insert(
-                                    com.example.data.model.StockMovement(
-                                        title = "12×18 Tiel (26019-L)",
-                                        description = "Sale Cancelled / Restored • #MTM-2026-0001",
-                                        changeDisplay = "+4 bxs, 0 pcs",
-                                        isPositive = true
-                                    )
-                                )
+                                // Do NOT pre-populate sample tiles, customers, or stock movements so every new user starts with 100% clean, own data!
 
                                 // Seed default client account for user login
                                 database.appUserDao().insert(

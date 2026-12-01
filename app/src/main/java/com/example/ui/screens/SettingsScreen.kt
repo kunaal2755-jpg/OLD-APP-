@@ -172,6 +172,14 @@ fun SettingsScreen(
     var showDriveWebhookGuide by remember { mutableStateOf(false) }
     var isRunningAutoBackupTest by remember { mutableStateOf(false) }
 
+    // Staff Auto-Attendance (Auto-Present Time) State
+    var autoAttendanceEnabled by remember { mutableStateOf(settings.autoAttendanceEnabled) }
+    var autoAttendanceTime by remember { mutableStateOf(settings.autoAttendanceTime.ifBlank { "09:30" }) }
+
+    // Inventory Tile Photo Tap-to-Zoom Preview Size State
+    var tilePreviewWidthStr by remember { mutableStateOf(settings.tilePreviewWidthPercent.toString()) }
+    var tilePreviewHeightStr by remember { mutableStateOf(settings.tilePreviewHeightDp.toString()) }
+
     val backupFolderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
@@ -233,6 +241,10 @@ fun SettingsScreen(
         backupFolderUri = settings.backupFolderUri
         backupFolderName = settings.backupFolderName.ifBlank { "TilesAndMarbles_Backups" }
         driveWebhookUrl = settings.driveWebhookUrl
+        autoAttendanceEnabled = settings.autoAttendanceEnabled
+        autoAttendanceTime = settings.autoAttendanceTime.ifBlank { "09:30" }
+        tilePreviewWidthStr = settings.tilePreviewWidthPercent.toString()
+        tilePreviewHeightStr = settings.tilePreviewHeightDp.toString()
     }
 
     val activeTheme = getAppThemeOption(appTheme)
@@ -1332,6 +1344,215 @@ fun SettingsScreen(
                         viewModel.savePdfSizeDisplayConfig(newJson)
                     }
                 )
+            }
+
+            // 4.6. Staff Automatic Attendance (Auto-Present Time Setting)
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "🕒 स्टाफ ऑटो-हाजिरी समय (Auto-Present Time)",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = activeTheme.primary
+                                )
+                                Text(
+                                    text = "तय समय पर सभी सक्रिय स्टाफ की हाजिरी अपने आप लग जाएगी (ऐप बंद हो या खुला)",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+                            Switch(
+                                checked = autoAttendanceEnabled,
+                                onCheckedChange = { enabled ->
+                                    autoAttendanceEnabled = enabled
+                                    viewModel.saveAutoAttendanceSettings(enabled, autoAttendanceTime)
+                                },
+                                modifier = Modifier.testTag("switch_auto_attendance_settings")
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = autoAttendanceTime,
+                                onValueChange = { raw ->
+                                    if (raw.length <= 5) {
+                                        autoAttendanceTime = raw.filter { it.isDigit() || it == ':' }
+                                    }
+                                },
+                                label = { Text("हाजिरी का समय (24h HH:mm)") },
+                                placeholder = { Text("09:30") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("input_auto_attendance_time")
+                            )
+
+                            OutlinedButton(
+                                onClick = {
+                                    val parts = autoAttendanceTime.split(":")
+                                    val initH = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
+                                    val initM = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 30
+                                    android.app.TimePickerDialog(
+                                        context,
+                                        { _, h, m ->
+                                            val formatted = String.format(Locale.US, "%02d:%02d", h, m)
+                                            autoAttendanceTime = formatted
+                                            viewModel.saveAutoAttendanceSettings(autoAttendanceEnabled, formatted)
+                                        },
+                                        initH,
+                                        initM,
+                                        false
+                                    ).show()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("btn_pick_auto_attendance_time")
+                            ) {
+                                Text("⏰ समय चुनें", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            listOf("08:00", "09:00", "09:30", "10:00", "11:00").forEach { preset ->
+                                FilterChip(
+                                    selected = autoAttendanceTime == preset,
+                                    onClick = { autoAttendanceTime = preset },
+                                    label = { Text(preset, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                viewModel.saveAutoAttendanceSettings(autoAttendanceEnabled, autoAttendanceTime)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = activeTheme.primary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn_save_auto_attendance_settings")
+                        ) {
+                            Icon(imageVector = Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("ऑटो-हाजिरी समय सेव करें", fontWeight = FontWeight.Bold, color = PureWhite)
+                        }
+                    }
+                }
+            }
+
+            // 4.7. Inventory Tile Photo Tap-to-Zoom Preview Size Customizer
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "🖼️ इन्वेंटरी टाइल फोटो प्रीव्यू साइज़ (Tap-to-Zoom)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = activeTheme.primary
+                        )
+                        Text(
+                            text = "इन्वेंटरी में किसी टाइल फोटो पर क्लिक करने पर वह कितनी बड़ी व कितनी ऊंचाई (Height) में दिखे, यहाँ से सेट करें। बाहर क्लिक करने पर वापस सामान्य हो जाएगी।",
+                            fontSize = 11.sp,
+                            color = Color(0xFF64748B)
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            listOf(
+                                Triple("मध्यम (80% × 360dp)", "80", "360"),
+                                Triple("बड़ा (94% × 480dp)", "94", "480"),
+                                Triple("फुल स्क्रीन (100% × Auto)", "100", "0")
+                            ).forEach { (label, w, h) ->
+                                FilterChip(
+                                    selected = tilePreviewWidthStr == w && tilePreviewHeightStr == h,
+                                    onClick = {
+                                        tilePreviewWidthStr = w
+                                        tilePreviewHeightStr = h
+                                    },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = tilePreviewWidthStr,
+                                onValueChange = { tilePreviewWidthStr = it.filter { c -> c.isDigit() } },
+                                label = { Text("चौड़ाई % (30 - 100)") },
+                                placeholder = { Text("94") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("input_tile_preview_width")
+                            )
+                            OutlinedTextField(
+                                value = tilePreviewHeightStr,
+                                onValueChange = { tilePreviewHeightStr = it.filter { c -> c.isDigit() } },
+                                label = { Text("ऊंचाई dp (0 = Auto फुल)") },
+                                placeholder = { Text("460") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("input_tile_preview_height")
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                val w = (tilePreviewWidthStr.toIntOrNull() ?: 94).coerceIn(30, 100)
+                                val h = (tilePreviewHeightStr.toIntOrNull() ?: 460).coerceAtLeast(0)
+                                tilePreviewWidthStr = w.toString()
+                                tilePreviewHeightStr = h.toString()
+                                viewModel.saveTilePreviewSize(w, h)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = activeTheme.primary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn_save_tile_preview_size")
+                        ) {
+                            Icon(imageVector = Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("टाइल फोटो प्रीव्यू साइज़ सेव करें", fontWeight = FontWeight.Bold, color = PureWhite)
+                        }
+                    }
+                }
             }
 
             // 5. Recycle Bin & Trash (10-Day Auto Purge & 1-Click Restore)

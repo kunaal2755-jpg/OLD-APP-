@@ -97,6 +97,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _adminBrandLogoPath = MutableStateFlow<String?>(
+        com.example.util.PermanentVaultHelper.getLocalAdminBrandLogoPath(application)
+    )
+    val adminBrandLogoPath: StateFlow<String?> = _adminBrandLogoPath.asStateFlow()
+
+    private suspend fun syncAdminBrandLogoIfNeeded(updatedAt: Long) {
+        try {
+            val cachedTs = com.example.util.PermanentVaultHelper.getCachedAdminBrandLogoTimestamp(getApplication())
+            if (updatedAt == cachedTs && (updatedAt == 0L || _adminBrandLogoPath.value != null)) {
+                return
+            }
+            if (updatedAt <= 0L) {
+                com.example.util.PermanentVaultHelper.saveLocalAdminBrandLogo(getApplication(), null, 0L)
+                _adminBrandLogoPath.value = null
+            } else {
+                val b64 = com.example.util.PermanentVaultHelper.fetchAdminBrandLogo()
+                val localPath = com.example.util.PermanentVaultHelper.saveLocalAdminBrandLogo(getApplication(), b64, updatedAt)
+                _adminBrandLogoPath.value = localPath
+            }
+        } catch (_: Exception) {}
+    }
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             repository.ensureDefaultLocationsExist()
@@ -131,19 +153,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            // Real-time Admin -> User Control Monitor (every 3s: fast, reliable, zero rate-limit!)
+            // Real-time Admin -> User Control Monitor (configurable interval from Admin App: default 2s, supports 1s/2s/5s/custom!)
             var tickCount = 0
             while (isActive) {
                 if (tickCount > 0) {
-                    kotlinx.coroutines.delay(3000)
+                    val pollSeconds = (repository.adminGlobalConfigDao.getConfigSync()?.sessionCheckIntervalSeconds ?: 2)
+                        .coerceIn(1, 60)
+                    kotlinx.coroutines.delay(pollSeconds * 1000L)
                 }
                 tickCount++
                 try {
-                    // Always keep AdminGlobalConfig synced even on Login screen (so Maintenance Mode & Self-Reg flag work before login!)
-                    if (tickCount == 1 || tickCount % 2 == 0) {
+                    val activeInterval = (repository.adminGlobalConfigDao.getConfigSync()?.sessionCheckIntervalSeconds ?: 2).coerceIn(1, 60)
+                    val configEveryTicks = maxOf(1, 4 / activeInterval)
+
+                    // Always keep AdminGlobalConfig & Dynamic Brand Logo synced even on Login screen
+                    if (tickCount == 1 || tickCount % configEveryTicks == 0) {
                         val liveConfig = com.example.util.PermanentVaultHelper.fetchLiveCloudAdminConfig()
                         if (liveConfig != null) {
                             repository.adminGlobalConfigDao.saveConfig(liveConfig)
+                            syncAdminBrandLogoIfNeeded(liveConfig.brandAppLogoUpdatedAt)
                             checkForAppUpdate(liveConfig)
                             val activeSess = com.example.data.security.UserSessionManager.getCurrentUser(getApplication())
                             if (activeSess != null && _currentScreen.value !is Screen.Login && liveConfig.isMaintenanceMode && activeSess.role != "ADMIN") {
@@ -178,7 +206,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
 
-                        // 3. Real-time Cloud Session Revocation Check (Dual KV: textdb.dev + textdb.online)
+                        // 3. Real-time Cloud Session Revocation Check on EVERY tick (Dual KV: textdb.dev + api.textdb.online)
                         val revState = com.example.util.PermanentVaultHelper.checkCloudSessionRevocation(sessionPhone)
                         if (revState == com.example.util.CloudSessionState.DELETED) {
                             com.example.util.PermanentVaultHelper.markPhoneDeleted(sessionPhone, getApplication())
@@ -193,8 +221,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             continue
                         }
 
-                        // 4. Live Cloud User Profile Sync (every ~6s & on launch): catches Password change, Validity Expiry, Block, Name/Shop update!
-                        if (tickCount == 1 || tickCount % 2 == 0) {
+                        // 4. Live Cloud User Profile Sync: catches Password change, Validity Expiry, Block, Name/Shop update!
+                        if (tickCount == 1 || tickCount % configEveryTicks == 0) {
                             val liveUser = com.example.util.PermanentVaultHelper.fetchLiveCloudUser(sessionPhone)
                             if (liveUser != null) {
                                 if (liveUser.approvalStatus == "DELETED") {
@@ -246,7 +274,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         // 5. Scheduled Auto-Backup & Auto-Attendance Check (every ~30s while app open + AlarmManager when closed!)
-                        if (tickCount == 1 || tickCount % 10 == 0) {
+                        val scheduleEveryTicks = maxOf(1, 30 / activeInterval)
+                        if (tickCount == 1 || tickCount % scheduleEveryTicks == 0) {
                             try {
                                 val s = repository.getCurrentShopSettings()
                                 com.example.util.BackgroundScheduler.syncAllSchedules(getApplication(), s)
@@ -487,28 +516,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // 6. Successful credentials & status check - Save Session & Announce presence to Admin App
+            // 6. Successful credentials & status check
+            if (liveCloudConfig != null) {
+                syncAdminBrandLogoIfNeeded(liveCloudConfig.brandAppLogoUpdatedAt)
+            }
             com.example.data.security.UserSessionManager.saveSession(getApplication(), user)
             com.example.util.PermanentVaultHelper.publishUserPresence(user)
 
-            // 7. MULTI-DEVICE DATA SYNC (Phone A -> Phone B):
+            // 7. STRICT PER-USER DATA ISOLATION + MULTI-DEVICE SYNC (WITH ALL TILE IMAGES):
             try {
+                val prevOwner = com.example.data.security.UserSessionManager.getDataOwnerPhone(getApplication())
+                val normTarget = com.example.util.PermanentVaultHelper.normalizePhone(user.phone).ifBlank { cleanPhone }
+                if (prevOwner != normTarget) {
+                    // Save previous user's data safely before wiping local tables for the new user
+                    if (prevOwner.isNotBlank()) {
+                        try {
+                            com.example.util.PermanentVaultHelper.saveShopSnapshot(getApplication(), repository.database, prevOwner)
+                        } catch (_: Exception) {}
+                    }
+                    // Always wipe local business tables so a new user NEVER sees another user's tiles/customers/orders!
+                    repository.clearBusinessDataForUserSwitch(user)
+                    com.example.data.security.UserSessionManager.setDataOwnerPhone(getApplication(), normTarget)
+                }
+
                 val res = com.example.util.PermanentVaultHelper.restoreShopSnapshot(
                     getApplication(),
                     repository.database,
-                    user.phone,
+                    normTarget,
                     forceCloud = true
                 )
                 if (res.getOrDefault(false)) {
-                    showMessage("✅ क्लाउड से आपका संपूर्ण डेटा (स्टाफ, पेरोल, बिल) लोड हो गया!")
+                    showMessage("✅ क्लाउड से आपका संपूर्ण डेटा व सभी टाइल फोटो लोड हो गईं!")
+                } else {
+                    // Brand new user starts 100% fresh with their own shop profile
+                    val curSettings = repository.getCurrentShopSettings()
+                    repository.saveSettings(
+                        curSettings.copy(
+                            shopName = user.shopName.ifBlank { curSettings.shopName },
+                            ownerName = user.name.ifBlank { curSettings.ownerName },
+                            ownerPhone = normTarget,
+                            address = user.address.ifBlank { curSettings.address }
+                        )
+                    )
                 }
             } catch (e: Exception) {
-                android.util.Log.e("MainViewModel", "Auto-restore error on login", e)
+                android.util.Log.e("MainViewModel", "Auto-restore / isolation error on login", e)
             }
 
-            _screenStack.clear()
-            _screenStack.add(Screen.Dashboard)
-            _currentScreen.value = Screen.Dashboard
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                _screenStack.clear()
+                _screenStack.add(Screen.Dashboard)
+                _currentScreen.value = Screen.Dashboard
+            }
             showMessage("लॉगिन सफल! स्वागत है ${user.name}")
 
             try {
@@ -647,6 +706,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logoutClientUser() {
+        val currentUserPhone = com.example.data.security.UserSessionManager.getCurrentUser(getApplication())?.phone
+        if (!currentUserPhone.isNullOrBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    com.example.util.PermanentVaultHelper.saveShopSnapshot(getApplication(), repository.database, currentUserPhone)
+                } catch (_: Exception) {}
+            }
+        }
         com.example.data.security.UserSessionManager.logout(getApplication())
         _screenStack.clear()
         _screenStack.add(Screen.Login)
@@ -1451,7 +1518,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     backupFolderName ?: currentSettings.backupFolderName
                 ),
                 driveWebhookUrl = (driveWebhookUrl ?: currentSettings.driveWebhookUrl).trim(),
-                pdfSizeDisplayConfigJson = currentSettings.pdfSizeDisplayConfigJson
+                pdfSizeDisplayConfigJson = currentSettings.pdfSizeDisplayConfigJson,
+                tilePreviewWidthPercent = currentSettings.tilePreviewWidthPercent,
+                tilePreviewHeightDp = currentSettings.tilePreviewHeightDp
             )
             repository.saveSettings(s)
             com.example.util.BackgroundScheduler.syncAllSchedules(getApplication(), s)
@@ -1548,6 +1617,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.saveSettings(currentSettings.copy(pdfSizeDisplayConfigJson = configJson))
             triggerAutoVaultSave()
             showMessage("PDF टाइल साइज़ डिस्प्ले सेटिंग सेव हो गई!")
+        }
+    }
+
+    fun saveAutoAttendanceSettings(enabled: Boolean, time24h: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = repository.getCurrentShopSettings()
+            val cleanTime = time24h.trim().ifBlank { "09:00" }
+            val timeChanged = cleanTime != current.autoAttendanceTime.trim()
+            val updated = current.copy(
+                autoAttendanceEnabled = enabled,
+                autoAttendanceTime = cleanTime,
+                lastAutoAttendanceDate = if (timeChanged) "" else current.lastAutoAttendanceDate
+            )
+            repository.saveSettings(updated)
+            com.example.util.BackgroundScheduler.syncAllSchedules(getApplication(), updated)
+            triggerAutoVaultSave()
+            showMessage(
+                if (enabled) "✔ ऑटो-हाजिरी रोज़ $cleanTime पर सेट हो गई (ऐप बंद होने पर भी चलेगी)!"
+                else "ऑटो-हाजिरी बंद कर दी गई"
+            )
+        }
+    }
+
+    fun saveTilePreviewSize(widthPercent: Int, heightDp: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = repository.getCurrentShopSettings()
+            val updated = current.copy(
+                tilePreviewWidthPercent = widthPercent.coerceIn(30, 100),
+                tilePreviewHeightDp = heightDp.coerceAtLeast(0)
+            )
+            repository.saveSettings(updated)
+            triggerAutoVaultSave()
+            val heightLabel = if (updated.tilePreviewHeightDp <= 0) "फुल स्क्रीन ऑटो" else "${updated.tilePreviewHeightDp} dp"
+            showMessage("✔ टाइल फोटो प्रीव्यू साइज़ सेव हुआ (${updated.tilePreviewWidthPercent}% चौड़ाई × $heightLabel)!")
         }
     }
 

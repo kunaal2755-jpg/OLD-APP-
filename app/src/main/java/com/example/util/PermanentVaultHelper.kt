@@ -395,12 +395,65 @@ object PermanentVaultHelper {
     }
 
     /**
+     * Splits embeddedImages into <=220KB chunks uploaded to paste.rs/dpaste so ALL tile images
+     * transfer reliably across devices regardless of how many tiles the shop has.
+     */
+    private fun uploadShopJsonWithChunkedImagesToCloud(fullJsonWithImages: String, fallbackLightJson: String): String? {
+        if (fullJsonWithImages.length <= 300_000) {
+            val directUrl = uploadToPasteRs(fullJsonWithImages)
+            if (!directUrl.isNullOrBlank()) return directUrl
+        }
+
+        return try {
+            val root = JSONObject(fullJsonWithImages)
+            val embedded = root.optJSONObject("embeddedImages")
+            if (embedded == null || embedded.length() == 0) {
+                uploadToPasteRs(fallbackLightJson)
+            } else {
+                val chunkUrls = JSONArray()
+                var currentChunk = JSONObject()
+                var currentSize = 2
+                val maxChunkBytes = 220_000
+
+                val keys = embedded.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val b64 = embedded.optString(key, "")
+                    if (b64.isBlank()) continue
+                    val entryLen = key.length + b64.length + 8
+                    if (currentChunk.length() > 0 && currentSize + entryLen > maxChunkBytes) {
+                        val url = uploadToPasteRs(currentChunk.toString())
+                        if (!url.isNullOrBlank()) chunkUrls.put(url)
+                        currentChunk = JSONObject()
+                        currentSize = 2
+                    }
+                    currentChunk.put(key, b64)
+                    currentSize += entryLen
+                }
+                if (currentChunk.length() > 0) {
+                    val url = uploadToPasteRs(currentChunk.toString())
+                    if (!url.isNullOrBlank()) chunkUrls.put(url)
+                }
+
+                root.remove("embeddedImages")
+                if (chunkUrls.length() > 0) {
+                    root.put("cloudImageChunkUrls", chunkUrls)
+                }
+                uploadToPasteRs(root.toString()) ?: uploadToPasteRs(fallbackLightJson)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Chunked image cloud upload failed, falling back", e)
+            uploadToPasteRs(fallbackLightJson)
+        }
+    }
+
+    /**
      * Saves complete shop snapshot (staff, attendance, payments, products, customers, orders, settings)
-     * to persistent vault. Survives OS Clear Data!
+     * strictly isolated under the user's normalized phone number. Survives OS Clear Data & transfers ALL tile images!
      */
     suspend fun saveShopSnapshot(context: Context, database: AppDatabase, userPhone: String): Result<String> = withContext(Dispatchers.IO) {
         return@withContext try {
-            val cleanPhone = userPhone.trim()
+            val cleanPhone = normalizePhone(userPhone).ifBlank { userPhone.trim() }
             if (cleanPhone.isBlank()) return@withContext Result.failure(IllegalArgumentException("Phone required"))
 
             // Export full backup with tile images for persistent MediaStore Vault (survives Clear Data!)
@@ -424,9 +477,8 @@ object PermanentVaultHelper {
                 database.appUserDao().saveCloudBackup(cleanPhone, lightJson, now)
             } catch (_: Exception) {}
 
-            // 2. Write full backup (including tile photos) to vault under phone-specific & latest universal file
+            // 2. Write full backup strictly under THIS user's phone key (NO shared vault_latest.json to prevent cross-user data leaks!)
             writeVaultFile(context, "vault_${cleanPhone}.json", fullVaultJson)
-            writeVaultFile(context, "vault_latest.json", fullVaultJson)
 
             // 3. Update users registry
             try {
@@ -436,17 +488,16 @@ object PermanentVaultHelper {
                 }
             } catch (_: Exception) {}
 
-            // 4. Cloud sync for phone (try compact images first, fallback to lightJson if too large)
+            // 4. Cloud sync for phone WITH ALL tile images (auto-chunked if >300KB so images ALWAYS reach 2nd device!)
             try {
-                val compactCloudJson = BackupRestoreHelper.exportDatabaseToJson(
+                val cloudJsonWithImages = BackupRestoreHelper.exportDatabaseToJson(
                     database = database,
                     context = context,
                     includeImages = true,
-                    maxImageDim = 360,
-                    jpegQuality = 55
+                    maxImageDim = 420,
+                    jpegQuality = 65
                 )
-                val cloudPayload = if (compactCloudJson.length <= 450_000) compactCloudJson else lightJson
-                val pasteUrl = uploadToPasteRs(cloudPayload) ?: if (cloudPayload !== lightJson) uploadToPasteRs(lightJson) else null
+                val pasteUrl = uploadShopJsonWithChunkedImagesToCloud(cloudJsonWithImages, lightJson)
                 if (!pasteUrl.isNullOrBlank()) {
                     publishKeyValToCloud("vault_${cleanPhone}", pasteUrl)
                 }
@@ -463,8 +514,8 @@ object PermanentVaultHelper {
     }
 
     /**
-     * Restores complete shop snapshot from persistent vault.
-     * When forceCloud is true (e.g. login on new device or manual cloud sync), cloud is queried first!
+     * Restores complete shop snapshot strictly for THIS user's normalized phone.
+     * NEVER reads another user's snapshot!
      */
     suspend fun restoreShopSnapshot(
         context: Context,
@@ -473,13 +524,14 @@ object PermanentVaultHelper {
         forceCloud: Boolean = false
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         return@withContext try {
-            val cleanPhone = userPhone.trim()
+            val cleanPhone = normalizePhone(userPhone).ifBlank { userPhone.trim() }
+            if (cleanPhone.isBlank()) return@withContext Result.success(false)
             var json: String? = null
 
             // 1. If forceCloud is requested (e.g. logging into new phone), fetch latest cloud snapshot first!
             if (forceCloud) {
                 try {
-                    json = fetchKeyValFromCloud("vault_${cleanPhone}")
+                    json = fetchKeyValFromCloud("vault_${cleanPhone}", checkBoth = true)
                     if (!json.isNullOrBlank()) {
                         writeVaultFile(context, "vault_${cleanPhone}.json", json)
                         Log.i(TAG, "Fetched shop snapshot from cloud for $cleanPhone (${json.length} bytes)")
@@ -489,17 +541,12 @@ object PermanentVaultHelper {
                 }
             }
 
-            // 2. Try phone-specific vault file (MediaStore & direct files)
+            // 2. Try strictly THIS user's phone-specific vault file (MediaStore & direct files)
             if (json.isNullOrBlank()) {
                 json = readVaultFile(context, "vault_${cleanPhone}.json")
             }
 
-            // 3. Try universal latest vault file
-            if (json.isNullOrBlank()) {
-                json = readVaultFile(context, "vault_latest.json")
-            }
-
-            // 4. Try DB user record
+            // 3. Try DB user record for THIS user only
             if (json.isNullOrBlank()) {
                 val user = database.appUserDao().getUserByPhone(cleanPhone)
                 if (!user?.cloudBackupData.isNullOrBlank()) {
@@ -507,9 +554,9 @@ object PermanentVaultHelper {
                 }
             }
 
-            // 5. Try Cloud Vault if not attempted yet
+            // 4. Try Cloud Vault if not attempted yet
             if (json.isNullOrBlank() && !forceCloud) {
-                json = fetchKeyValFromCloud("vault_${cleanPhone}")
+                json = fetchKeyValFromCloud("vault_${cleanPhone}", checkBoth = true)
                 if (!json.isNullOrBlank()) {
                     writeVaultFile(context, "vault_${cleanPhone}.json", json)
                 }
@@ -524,7 +571,7 @@ object PermanentVaultHelper {
                     Result.failure(Exception(res.exceptionOrNull()?.message ?: "रीस्टोर विफल"))
                 }
             } else {
-                Log.w(TAG, "No vault snapshot found for phone: $cleanPhone")
+                Log.w(TAG, "No vault snapshot found for phone: $cleanPhone (brand new user starts clean)")
                 Result.success(false)
             }
         } catch (e: Exception) {
@@ -575,6 +622,8 @@ object PermanentVaultHelper {
                 put("telegramAlertNewProduct", config.telegramAlertNewProduct)
                 put("telegramAlertInvoiceDeleted", config.telegramAlertInvoiceDeleted)
                 put("telegramAlertUserAction", config.telegramAlertUserAction)
+                put("sessionCheckIntervalSeconds", config.sessionCheckIntervalSeconds)
+                put("brandAppLogoUpdatedAt", config.brandAppLogoUpdatedAt)
             }
             writeVaultFile(context, ADMIN_CONFIG_FILE, obj.toString(2))
         } catch (e: Exception) {
@@ -626,7 +675,9 @@ object PermanentVaultHelper {
                     telegramAlertSalaryAdvance = obj.optBoolean("telegramAlertSalaryAdvance", true),
                     telegramAlertNewProduct = obj.optBoolean("telegramAlertNewProduct", true),
                     telegramAlertInvoiceDeleted = obj.optBoolean("telegramAlertInvoiceDeleted", true),
-                    telegramAlertUserAction = obj.optBoolean("telegramAlertUserAction", true)
+                    telegramAlertUserAction = obj.optBoolean("telegramAlertUserAction", true),
+                    sessionCheckIntervalSeconds = obj.optInt("sessionCheckIntervalSeconds", 2).coerceIn(1, 60),
+                    brandAppLogoUpdatedAt = obj.optLong("brandAppLogoUpdatedAt", 0L)
                 )
             } catch (_: Exception) {}
         }
@@ -802,9 +853,9 @@ object PermanentVaultHelper {
             Log.w(TAG, "textdb.dev publish failed for $safeKey", e)
         }
 
-        // 2. Mirror/Backup: textdb.online (instant persistent KV, supports overwrite & multi-read)
+        // 2. Mirror/Backup: api.textdb.online (instant persistent KV, supports overwrite & multi-read)
         try {
-            val url = URL("https://textdb.online/update/?key=$safeKey")
+            val url = URL("https://api.textdb.online/update/?key=$safeKey")
             val conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.doOutput = true
@@ -1093,7 +1144,7 @@ object PermanentVaultHelper {
         val clean = normalizePhone(phone)
         if (clean.isBlank()) return CloudSessionState.UNKNOWN
         try {
-            val raw = fetchKeyValFromCloud("session_$clean") ?: return CloudSessionState.UNKNOWN
+            val raw = fetchKeyValFromCloud("session_$clean", checkBoth = true) ?: return CloudSessionState.UNKNOWN
             if (raw.startsWith("{")) {
                 val obj = JSONObject(raw)
                 val status = obj.optString("status", obj.optString("approvalStatus", ""))
@@ -1201,7 +1252,7 @@ object PermanentVaultHelper {
         val clean = normalizePhone(phone)
         if (clean.isBlank()) return@withContext null
         try {
-            val raw = fetchKeyValFromCloud("user_$clean")
+            val raw = fetchKeyValFromCloud("user_$clean", checkBoth = true)
             val rev = checkCloudSessionRevocation(clean)
 
             if (rev == CloudSessionState.DELETED) {
@@ -1298,9 +1349,11 @@ object PermanentVaultHelper {
                 put("telegramAlertNewProduct", config.telegramAlertNewProduct)
                 put("telegramAlertInvoiceDeleted", config.telegramAlertInvoiceDeleted)
                 put("telegramAlertUserAction", config.telegramAlertUserAction)
+                put("sessionCheckIntervalSeconds", config.sessionCheckIntervalSeconds)
+                put("brandAppLogoUpdatedAt", config.brandAppLogoUpdatedAt)
             }
             val ok = publishKeyValToCloud("admin_global_config", obj.toString())
-            Log.i(TAG, "Published cloud admin config: maintenanceMode=${config.isMaintenanceMode}, ok=$ok")
+            Log.i(TAG, "Published cloud admin config: maintenanceMode=${config.isMaintenanceMode}, interval=${config.sessionCheckIntervalSeconds}s, ok=$ok")
             ok
         } catch (e: Exception) {
             Log.w(TAG, "publishCloudAdminConfig failed", e)
@@ -1309,11 +1362,11 @@ object PermanentVaultHelper {
     }
 
     /**
-     * Fetches live admin config from cloud (checks emergency lock & feature controls across all phones!)
+     * Fetches live admin config from cloud (checks emergency lock, logout timer, dynamic logo & feature controls across all phones!)
      */
     suspend fun fetchLiveCloudAdminConfig(): AdminGlobalConfig? = withContext(Dispatchers.IO) {
         try {
-            val raw = fetchKeyValFromCloud("admin_global_config")
+            val raw = fetchKeyValFromCloud("admin_global_config", checkBoth = true)
             if (!raw.isNullOrBlank() && raw.trim().startsWith("{")) {
                 val obj = JSONObject(raw)
                 return@withContext AdminGlobalConfig(
@@ -1352,13 +1405,92 @@ object PermanentVaultHelper {
                     telegramAlertSalaryAdvance = obj.optBoolean("telegramAlertSalaryAdvance", true),
                     telegramAlertNewProduct = obj.optBoolean("telegramAlertNewProduct", true),
                     telegramAlertInvoiceDeleted = obj.optBoolean("telegramAlertInvoiceDeleted", true),
-                    telegramAlertUserAction = obj.optBoolean("telegramAlertUserAction", true)
+                    telegramAlertUserAction = obj.optBoolean("telegramAlertUserAction", true),
+                    sessionCheckIntervalSeconds = obj.optInt("sessionCheckIntervalSeconds", 2).coerceIn(1, 60),
+                    brandAppLogoUpdatedAt = obj.optLong("brandAppLogoUpdatedAt", 0L)
                 )
             }
         } catch (e: Exception) {
             Log.w(TAG, "fetchLiveCloudAdminConfig failed", e)
         }
         return@withContext null
+    }
+
+    // ------------------------------------------------------------------------
+    // Dynamic User App Brand Logo (Admin App -> User App Live Sync)
+    // ------------------------------------------------------------------------
+    suspend fun publishAdminBrandLogo(base64Image: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val clean = base64Image.trim()
+            if (clean.isBlank()) {
+                return@withContext publishKeyValToCloud("admin_brand_logo", "NONE")
+            }
+            val payload = if (clean.length > 36_000) {
+                uploadToPasteRs(clean) ?: clean
+            } else {
+                clean
+            }
+            publishKeyValToCloud("admin_brand_logo", payload)
+        } catch (e: Exception) {
+            Log.w(TAG, "publishAdminBrandLogo failed", e)
+            false
+        }
+    }
+
+    suspend fun fetchAdminBrandLogo(): String? = withContext(Dispatchers.IO) {
+        try {
+            val raw = fetchKeyValFromCloud("admin_brand_logo", checkBoth = true)?.trim()
+            if (raw.isNullOrBlank() || raw == "NONE") null else raw
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchAdminBrandLogo failed", e)
+            null
+        }
+    }
+
+    fun getLocalAdminBrandLogoPath(context: Context): String? {
+        val prefs = context.getSharedPreferences("admin_brand_logo_prefs", Context.MODE_PRIVATE)
+        val path = prefs.getString("logo_file_path", null)
+        if (!path.isNullOrBlank() && File(path).exists() && File(path).length() > 0L) {
+            return path
+        }
+        return null
+    }
+
+    fun getCachedAdminBrandLogoTimestamp(context: Context): Long {
+        val prefs = context.getSharedPreferences("admin_brand_logo_prefs", Context.MODE_PRIVATE)
+        return prefs.getLong("logo_updated_at", -1L)
+    }
+
+    fun saveLocalAdminBrandLogo(context: Context, base64Image: String?, updatedAt: Long): String? {
+        val prefs = context.getSharedPreferences("admin_brand_logo_prefs", Context.MODE_PRIVATE)
+        val logoDir = File(context.filesDir, "brand_logo")
+        if (!logoDir.exists()) logoDir.mkdirs()
+
+        // Remove older cached logo files
+        logoDir.listFiles()?.forEach { try { it.delete() } catch (_: Exception) {} }
+
+        if (base64Image.isNullOrBlank()) {
+            prefs.edit()
+                .remove("logo_file_path")
+                .putLong("logo_updated_at", updatedAt)
+                .commit()
+            return null
+        }
+
+        return try {
+            val bytes = android.util.Base64.decode(base64Image, android.util.Base64.DEFAULT)
+            if (bytes.isEmpty()) return null
+            val file = File(logoDir, "admin_brand_logo_${updatedAt}.jpg")
+            FileOutputStream(file).use { it.write(bytes) }
+            prefs.edit()
+                .putString("logo_file_path", file.absolutePath)
+                .putLong("logo_updated_at", updatedAt)
+                .commit()
+            file.absolutePath
+        } catch (e: Exception) {
+            Log.w(TAG, "saveLocalAdminBrandLogo failed", e)
+            null
+        }
     }
 
     /**

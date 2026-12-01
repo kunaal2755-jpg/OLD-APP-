@@ -54,13 +54,26 @@ object UserSessionManager {
         )
     }
 
+    private const val OWNER_PREFS_NAME = "mourya_data_owner_prefs"
+    private const val KEY_DATA_OWNER_PHONE = "active_data_owner_phone"
+
+    fun getDataOwnerPhone(context: Context): String {
+        val prefs = context.getSharedPreferences(OWNER_PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_DATA_OWNER_PHONE, "") ?: ""
+    }
+
+    fun setDataOwnerPhone(context: Context, phone: String) {
+        val prefs = context.getSharedPreferences(OWNER_PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_DATA_OWNER_PHONE, phone.trim()).commit()
+    }
+
     fun updatePassword(context: Context, newPass: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_USER_PASSWORD, newPass.trim()).apply()
+        prefs.edit().putString(KEY_USER_PASSWORD, newPass.trim()).commit()
     }
 
     fun logout(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().clear().apply()
+        prefs.edit().clear().commit()
     }
 }

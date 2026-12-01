@@ -101,6 +101,7 @@ fun DashboardScreen(
     val orders by viewModel.orders.collectAsStateWithLifecycle()
     val stockMovements by viewModel.stockMovements.collectAsStateWithLifecycle()
     val adminConfig by viewModel.adminGlobalConfig.collectAsStateWithLifecycle()
+    val adminLogoPath by viewModel.adminBrandLogoPath.collectAsStateWithLifecycle()
 
     val recentOrders = orders.take(5)
 
@@ -112,7 +113,7 @@ fun DashboardScreen(
             DashboardTopBar(
                 shopName = displayShopName,
                 subtitle = settings.subtitle,
-                logoUri = settings.logoUri,
+                logoUri = adminLogoPath ?: settings.logoUri,
                 activeTheme = activeTheme,
                 onReportsClick = { viewModel.navigateTo(Screen.Reports) },
                 onBackupClick = { viewModel.navigateTo(Screen.Settings) },

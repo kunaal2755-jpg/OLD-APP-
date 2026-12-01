@@ -10,8 +10,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -75,6 +78,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,6 +86,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.data.model.SizePricing
+import com.example.util.PdfSizeDisplayConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -126,6 +134,7 @@ fun InventoryScreen(
     var showAddEditDialog by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<TileProduct?>(null) }
     var productToDelete by remember { mutableStateOf<TileProduct?>(null) }
+    var previewingProduct by remember { mutableStateOf<TileProduct?>(null) }
 
     // Tile Sample Catalog PDF States
     var showSampleCatalogDialog by remember { mutableStateOf(false) }
@@ -367,6 +376,11 @@ fun InventoryScreen(
                     items(filteredProducts, key = { it.id }) { product ->
                         TileProductCard(
                             product = product,
+                            onImageClick = {
+                                if (!product.photoUri.isNullOrBlank()) {
+                                    previewingProduct = product
+                                }
+                            },
                             onEdit = {
                                 editingProduct = product
                                 showAddEditDialog = true
@@ -388,7 +402,7 @@ fun InventoryScreen(
     if (showAddEditDialog) {
         AddEditTileDialog(
             product = editingProduct,
-            sizePricings = sizePricings.map { it.sizeName },
+            sizePricings = sizePricings,
             locations = tileLocations.map { it.name },
             onQuickAddLocation = { newLocName ->
                 viewModel.addTileLocation(newLocName)
@@ -412,10 +426,12 @@ fun InventoryScreen(
                 )
             },
             onSuggestPrice = { size ->
-                viewModel.sizePricings.value.find { it.sizeName.equals(size, ignoreCase = true) }?.defaultPricePerBox
+                val norm = PdfSizeDisplayConfig.normalizeSizeKey(size)
+                sizePricings.find { PdfSizeDisplayConfig.normalizeSizeKey(it.sizeName) == norm }?.defaultPricePerBox
             },
             onSuggestPacking = { size ->
-                viewModel.sizePricings.value.find { it.sizeName.equals(size, ignoreCase = true) }?.defaultPiecesPerBox
+                val norm = PdfSizeDisplayConfig.normalizeSizeKey(size)
+                sizePricings.find { PdfSizeDisplayConfig.normalizeSizeKey(it.sizeName) == norm }?.defaultPiecesPerBox
             },
             onSaveImageLocally = { uri ->
                 // helper method to persist image to internal app files
@@ -578,11 +594,98 @@ fun InventoryScreen(
             }
         )
     }
+
+    // Tap-to-Zoom Full-Screen / Enlarged Tile Image Preview Modal (tap outside image to close)
+    if (previewingProduct != null) {
+        val prod = previewingProduct!!
+        Dialog(
+            onDismissRequest = { previewingProduct = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            BoxWithConstraints(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.86f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { previewingProduct = null }
+                    .testTag("tile_image_preview_backdrop")
+            ) {
+                val widthPercent = settings.tilePreviewWidthPercent.coerceIn(30, 100)
+                val targetWidth = maxWidth * (widthPercent / 100f)
+                val targetHeight = if (settings.tilePreviewHeightDp > 0) {
+                    settings.tilePreviewHeightDp.dp.coerceAtMost(maxHeight * 0.84f)
+                } else {
+                    maxHeight * 0.78f
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 20.dp)
+                ) {
+                    // Enlarged Tile Photo (tapping photo itself keeps preview open; tapping anywhere outside closes it)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(width = targetWidth, height = targetHeight)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF0F172A))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { /* Keep preview open when tapping on image */ }
+                            .testTag("tile_image_preview_photo")
+                    ) {
+                        Image(
+                            painter = rememberAsyncImagePainter(prod.photoUri),
+                            contentDescription = prod.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    // Compact Caption Overlay
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.Black.copy(alpha = 0.65f)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "${prod.name} (${prod.code})",
+                                color = PureWhite,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "${prod.size} • ₹${String.format(Locale.US, "%.0f", prod.defaultSellingPrice)}/Box" +
+                                    if (prod.location.isNotBlank()) " • 📍 ${prod.location}" else "",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 11.5.sp
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "बंद करने के लिए फोटो के बाहर कहीं भी टैप करें",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun TileProductCard(
     product: TileProduct,
+    onImageClick: () -> Unit = {},
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -597,7 +700,7 @@ private fun TileProductCard(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Photo thumbnail
+            // Photo thumbnail (tap to open full-screen / enlarged preview)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -605,14 +708,37 @@ private fun TileProductCard(
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFFF1F5F9))
                     .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(10.dp))
+                    .then(
+                        if (!product.photoUri.isNullOrBlank()) {
+                            Modifier
+                                .clickable { onImageClick() }
+                                .testTag("tile_thumbnail_${product.id}")
+                        } else Modifier
+                    )
             ) {
                 if (!product.photoUri.isNullOrBlank()) {
                     Image(
                         painter = rememberAsyncImagePainter(product.photoUri),
-                        contentDescription = product.name,
+                        contentDescription = "टाइल फोटो बड़ा देखें - ${product.name}",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(3.dp)
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ZoomIn,
+                            contentDescription = "बड़ा देखें",
+                            tint = PureWhite,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
@@ -785,7 +911,7 @@ private fun TileProductCard(
 @Composable
 private fun AddEditTileDialog(
     product: TileProduct?,
-    sizePricings: List<String>,
+    sizePricings: List<SizePricing>,
     locations: List<String>,
     onQuickAddLocation: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -809,7 +935,11 @@ private fun AddEditTileDialog(
     val isEdit = product != null
     var code by remember { mutableStateOf(product?.code ?: "") }
     var name by remember { mutableStateOf(product?.name ?: "") }
-    var size by remember { mutableStateOf(product?.size ?: "12x18") }
+    var size by remember {
+        mutableStateOf(
+            product?.size ?: sizePricings.firstOrNull()?.sizeName ?: "12x18"
+        )
+    }
     var photoUri by remember { mutableStateOf(product?.photoUri) }
     var description by remember { mutableStateOf(product?.description ?: "") }
     var selectedLocation by remember { mutableStateOf(product?.location ?: "") }
@@ -818,8 +948,29 @@ private fun AddEditTileDialog(
     var piecesPerBoxStr by remember { mutableStateOf(product?.piecesPerBox?.toString() ?: "5") }
     var boxesStockStr by remember { mutableStateOf(if (product != null) product.fullBoxes.toString() else "50") }
     var looseStockStr by remember { mutableStateOf(if (product != null && product.loosePieces > 0) product.loosePieces.toString() else "") }
-    var priceStr by remember { mutableStateOf(product?.defaultSellingPrice?.toString() ?: "") }
+    var priceStr by remember {
+        mutableStateOf(
+            product?.defaultSellingPrice?.let { p ->
+                if (p == p.toLong().toDouble()) p.toLong().toString() else String.format(Locale.US, "%.2f", p)
+            } ?: ""
+        )
+    }
     var costStr by remember { mutableStateOf(if (product != null && product.purchaseCost > 0) product.purchaseCost.toString() else "") }
+    var matchedRuleNotice by remember { mutableStateOf<String?>(null) }
+
+    fun formatCleanPrice(value: Double): String {
+        return if (value == value.toLong().toDouble()) {
+            value.toLong().toString()
+        } else {
+            String.format(Locale.US, "%.2f", value)
+        }
+    }
+
+    fun findPricingRule(rawSize: String): SizePricing? {
+        val norm = PdfSizeDisplayConfig.normalizeSizeKey(rawSize)
+        if (norm.isBlank()) return null
+        return sizePricings.firstOrNull { PdfSizeDisplayConfig.normalizeSizeKey(it.sizeName) == norm }
+    }
 
     fun sanitizeInt(prev: String, incoming: String): String {
         val digits = incoming.filter { it.isDigit() }
@@ -841,18 +992,36 @@ private fun AddEditTileDialog(
         }
     }
 
-    // Auto-suggest price and packing when size changes
-    fun onSizeSelected(newSize: String) {
+    // Auto-fill price & packing whenever size is chosen or matches a saved Settings rule
+    fun onSizeSelected(newSize: String, fromChipClick: Boolean = false) {
         size = newSize
-        if (priceStr.isBlank() || priceStr == "0" || priceStr == "0.0") {
-            val suggested = onSuggestPrice(newSize)
-            if (suggested != null) {
-                priceStr = suggested.toString()
+        val rule = findPricingRule(newSize)
+        val suggestedPrice = rule?.defaultPricePerBox ?: onSuggestPrice(newSize)
+        val suggestedPcs = rule?.defaultPiecesPerBox ?: onSuggestPacking(newSize)
+
+        if (suggestedPrice != null && suggestedPrice > 0.0) {
+            if (!isEdit || fromChipClick || priceStr.isBlank() || priceStr == "0" || priceStr == "0.0") {
+                priceStr = formatCleanPrice(suggestedPrice)
             }
         }
-        val suggestedPcs = onSuggestPacking(newSize)
-        if (suggestedPcs != null && suggestedPcs > 0 && (!isEdit || piecesPerBoxStr.isBlank() || piecesPerBoxStr == "0")) {
-            piecesPerBoxStr = suggestedPcs.toString()
+        if (suggestedPcs != null && suggestedPcs > 0) {
+            if (!isEdit || fromChipClick || piecesPerBoxStr.isBlank() || piecesPerBoxStr == "0") {
+                piecesPerBoxStr = suggestedPcs.toString()
+            }
+        }
+
+        matchedRuleNotice = if (suggestedPrice != null && suggestedPrice > 0.0) {
+            "✔ स्मार्ट रेट लागू (${rule?.sizeName ?: newSize}): ₹${formatCleanPrice(suggestedPrice)}/बॉक्स" +
+                if (suggestedPcs != null && suggestedPcs > 0) " • $suggestedPcs पीस/बॉक्स" else ""
+        } else {
+            null
+        }
+    }
+
+    // On initial open for a new tile, automatically fill price & packing for the default size
+    LaunchedEffect(sizePricings) {
+        if (!isEdit && (priceStr.isBlank() || priceStr == "0")) {
+            onSizeSelected(size, fromChipClick = false)
         }
     }
 
@@ -948,35 +1117,80 @@ private fun AddEditTileDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Tile Size & Quick Chips
+                // Tile Size & Quick Chips (includes ALL sizes configured in Settings -> Smart Size-Based Default Pricing & Packing)
                 Text("Tile Size (e.g. 12x18, 2x4) *", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(
                     value = size,
-                    onValueChange = { onSizeSelected(it) },
+                    onValueChange = { onSizeSelected(it, fromChipClick = false) },
                     placeholder = { Text("12x18, 2x4, 2x2, 16x16...") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("input_tile_size")
                 )
 
-                // Quick Size Chips
-                val presetSizes = listOf("12x18", "2x4", "2x2", "16x16", "8x12")
+                // Quick Size Chips: ALL saved Settings sizes first + standard presets deduplicated by normalized size
+                val allQuickSizes = remember(sizePricings) {
+                    val seen = LinkedHashSet<String>()
+                    val result = mutableListOf<Pair<String, SizePricing?>>()
+                    for (sp in sizePricings) {
+                        val key = PdfSizeDisplayConfig.normalizeSizeKey(sp.sizeName)
+                        if (key.isNotBlank() && seen.add(key)) {
+                            result.add(sp.sizeName to sp)
+                        }
+                    }
+                    for (preset in listOf("12x18", "2x4", "2x2", "16x16", "8x12")) {
+                        val key = PdfSizeDisplayConfig.normalizeSizeKey(preset)
+                        if (seen.add(key)) {
+                            result.add(preset to null)
+                        }
+                    }
+                    result
+                }
+
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(vertical = 4.dp)
                 ) {
-                    items(presetSizes) { s ->
+                    items(allQuickSizes) { (sizeLabel, pricingRule) ->
+                        val isSelected = PdfSizeDisplayConfig.normalizeSizeKey(size) ==
+                            PdfSizeDisplayConfig.normalizeSizeKey(sizeLabel)
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = if (size.equals(s, ignoreCase = true)) Color(0xFF0D1B2A) else Color(0xFFF1F5F9),
-                            modifier = Modifier.clickable { onSizeSelected(s) }
+                            color = if (isSelected) Color(0xFF0D1B2A) else Color(0xFFF1F5F9),
+                            modifier = Modifier
+                                .clickable { onSizeSelected(sizeLabel, fromChipClick = true) }
+                                .testTag("chip_tile_size_$sizeLabel")
                         ) {
+                            val chipText = if (pricingRule != null && pricingRule.defaultPricePerBox > 0.0) {
+                                "$sizeLabel • ₹${formatCleanPrice(pricingRule.defaultPricePerBox)}"
+                            } else {
+                                sizeLabel
+                            }
                             Text(
-                                text = s,
-                                color = if (size.equals(s, ignoreCase = true)) PureWhite else Color(0xFF334155),
+                                text = chipText,
+                                color = if (isSelected) PureWhite else Color(0xFF334155),
                                 fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                fontWeight = if (pricingRule != null) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                         }
+                    }
+                }
+
+                if (!matchedRuleNotice.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color(0xFFDCFCE7),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp)
+                    ) {
+                        Text(
+                            text = matchedRuleNotice!!,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF166534),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
                 }
 
@@ -1221,8 +1435,10 @@ private fun TileSampleCatalogConfigDialog(
     var showPrice by remember { mutableStateOf(true) }
     var selectedCategory by remember { mutableStateOf("ALL") }
     var itemsPerPage by remember { mutableIntStateOf(4) }
-    var imageHeightPercent by remember { mutableFloatStateOf(100f) }
-    var imageWidthPercent by remember { mutableFloatStateOf(100f) }
+    var imageHeightPercentStr by remember { mutableStateOf("100") }
+    var imageWidthPercentStr by remember { mutableStateOf("100") }
+    var customWidthPtStr by remember { mutableStateOf("") }
+    var customHeightPtStr by remember { mutableStateOf("") }
     var imageFitOverride by remember { mutableStateOf("RULE") }
 
     AlertDialog(
@@ -1302,53 +1518,58 @@ private fun TileSampleCatalogConfigDialog(
                         modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Tiles Per Page chips
+                        // Tiles Per Page chips (includes 1 Full Page option for huge tile images)
                         Text(
                             text = "एक पेज पर कितनी टाइल्स (Tiles Per Page):",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFF334155)
                         )
-                        Row(
+                        LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            listOf(
-                                2 to "2 बड़ी फोटो",
-                                4 to "4 मानक",
-                                6 to "6 कॉम्पैक्ट"
-                            ).forEach { (count, label) ->
+                            items(
+                                listOf(
+                                    1 to "1 फुल पेज",
+                                    2 to "2 बड़ी फोटो",
+                                    4 to "4 मानक",
+                                    6 to "6 कॉम्पैक्ट"
+                                )
+                            ) { (count, label) ->
                                 FilterChip(
                                     selected = itemsPerPage == count,
                                     onClick = { itemsPerPage = count },
-                                    label = { Text(label, fontSize = 10.sp) },
-                                    modifier = Modifier.weight(1f)
+                                    label = { Text(label, fontSize = 10.sp) }
                                 )
                             }
                         }
 
-                        // Live Visual Preview of Image Size Sliders
-                        val previewW = (96f * (imageWidthPercent / 100f)).coerceIn(48f, 130f)
-                        val previewH = (56f * (imageHeightPercent / 100f)).coerceIn(30f, 84f)
+                        // Live Visual Preview (Clean borderless tile photo preview — no outer box!)
+                        val parsedWPercent = (imageWidthPercentStr.toIntOrNull() ?: 100).coerceAtLeast(10)
+                        val parsedHPercent = (imageHeightPercentStr.toIntOrNull() ?: 100).coerceAtLeast(10)
+                        val previewW = (84f * (parsedWPercent / 100f)).coerceIn(36f, 180f)
+                        val previewH = (52f * (parsedHPercent / 100f)).coerceIn(28f, 96f)
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(92.dp)
+                                .height(104.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(PureWhite)
-                                .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(8.dp))
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(width = previewW.dp, height = previewH.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(primaryColor.copy(alpha = 0.85f))
-                                    .border(1.dp, Color(0xFF94A3B8), RoundedCornerShape(6.dp))
+                                    .background(primaryColor.copy(alpha = 0.88f))
                             ) {
                                 Text(
-                                    text = "फोटो ${imageWidthPercent.roundToInt()}% × ${imageHeightPercent.roundToInt()}%",
+                                    text = if ((customWidthPtStr.toFloatOrNull() ?: 0f) > 0f || (customHeightPtStr.toFloatOrNull() ?: 0f) > 0f) {
+                                        "फोटो ${customWidthPtStr.ifBlank { "Auto" }}×${customHeightPtStr.ifBlank { "Auto" }} pt"
+                                    } else {
+                                        "फोटो ${parsedWPercent}% × ${parsedHPercent}%"
+                                    },
                                     color = PureWhite,
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.Bold
@@ -1356,37 +1577,79 @@ private fun TileSampleCatalogConfigDialog(
                             }
                         }
 
-                        // Image Height Slider
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("इमेज ऊंचाई (Height):", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${imageHeightPercent.roundToInt()}%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = primaryColor)
-                        }
-                        Slider(
-                            value = imageHeightPercent,
-                            onValueChange = { imageHeightPercent = it },
-                            valueRange = 60f..150f,
-                            steps = 8,
-                            colors = SliderDefaults.colors(thumbColor = primaryColor, activeTrackColor = primaryColor)
+                        Text(
+                            text = "अनलिमिटेड चौड़ाई व ऊंचाई (Unlimited Width & Height — बिना बॉक्स के):",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryColor
                         )
 
-                        // Image Width Slider
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                        // Quick unlimited scale presets
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("इमेज चौड़ाई / ज़ूम (Width Scale):", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${imageWidthPercent.roundToInt()}%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = primaryColor)
+                            items(listOf(80, 100, 150, 200, 250, 300)) { pct ->
+                                FilterChip(
+                                    selected = parsedWPercent == pct && parsedHPercent == pct,
+                                    onClick = {
+                                        imageWidthPercentStr = pct.toString()
+                                        imageHeightPercentStr = pct.toString()
+                                    },
+                                    label = { Text("$pct%", fontSize = 10.sp) }
+                                )
+                            }
                         }
-                        Slider(
-                            value = imageWidthPercent,
-                            onValueChange = { imageWidthPercent = it },
-                            valueRange = 60f..120f,
-                            steps = 5,
-                            colors = SliderDefaults.colors(thumbColor = primaryColor, activeTrackColor = primaryColor)
-                        )
+
+                        // Unlimited % Inputs
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = imageWidthPercentStr,
+                                onValueChange = { imageWidthPercentStr = it.filter { c -> c.isDigit() } },
+                                label = { Text("चौड़ाई % (Width)", fontSize = 10.sp) },
+                                placeholder = { Text("100, 200, 400...") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("input_catalog_width_percent")
+                            )
+                            OutlinedTextField(
+                                value = imageHeightPercentStr,
+                                onValueChange = { imageHeightPercentStr = it.filter { c -> c.isDigit() } },
+                                label = { Text("ऊंचाई % (Height)", fontSize = 10.sp) },
+                                placeholder = { Text("100, 200, 400...") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("input_catalog_height_percent")
+                            )
+                        }
+
+                        // Exact Custom Width & Height in PDF Points (Unlimited, optional)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = customWidthPtStr,
+                                onValueChange = { customWidthPtStr = it.filter { c -> c.isDigit() || c == '.' } },
+                                label = { Text("कस्टम चौड़ाई (pt)", fontSize = 10.sp) },
+                                placeholder = { Text("0 = Auto") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("input_catalog_custom_width_pt")
+                            )
+                            OutlinedTextField(
+                                value = customHeightPtStr,
+                                onValueChange = { customHeightPtStr = it.filter { c -> c.isDigit() || c == '.' } },
+                                label = { Text("कस्टम ऊंचाई (pt)", fontSize = 10.sp) },
+                                placeholder = { Text("0 = Auto") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("input_catalog_custom_height_pt")
+                            )
+                        }
 
                         // Image Fit Mode Override
                         Text(
@@ -1510,8 +1773,10 @@ private fun TileSampleCatalogConfigDialog(
                             showPrice = showPrice,
                             selectedCategory = selectedCategory,
                             itemsPerPage = itemsPerPage,
-                            imageHeightPercent = imageHeightPercent.roundToInt(),
-                            imageWidthPercent = imageWidthPercent.roundToInt(),
+                            imageHeightPercent = (imageHeightPercentStr.toIntOrNull() ?: 100).coerceAtLeast(10),
+                            imageWidthPercent = (imageWidthPercentStr.toIntOrNull() ?: 100).coerceAtLeast(10),
+                            customImageWidthPt = (customWidthPtStr.toFloatOrNull() ?: 0f).coerceAtLeast(0f),
+                            customImageHeightPt = (customHeightPtStr.toFloatOrNull() ?: 0f).coerceAtLeast(0f),
                             imageFitOverride = imageFitOverride
                         )
                     )

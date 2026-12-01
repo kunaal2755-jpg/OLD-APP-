@@ -107,8 +107,9 @@ object PdfGenerator {
         val logoTop = 24f
         var logoDrawn = false
 
-        if (!settings.logoUri.isNullOrBlank()) {
-            val logoBitmap = loadBitmap(context, settings.logoUri)
+        val effectiveLogoUri = PermanentVaultHelper.getLocalAdminBrandLogoPath(context) ?: settings.logoUri
+        if (!effectiveLogoUri.isNullOrBlank()) {
+            val logoBitmap = loadBitmap(context, effectiveLogoUri)
             if (logoBitmap != null) {
                 val destRect = RectF(logoLeft, logoTop, logoLeft + logoSize, logoTop + logoSize)
                 canvas.drawBitmap(logoBitmap, null, destRect, paint)
@@ -324,9 +325,9 @@ object PdfGenerator {
             canvas.drawText("AMOUNT (₹)", colTotalX, tableTop + 14f, paint)
         }
 
-        // 8. Items Table Rows (with Marble & Delivery support + automatic multi-page break)
+        // 8. Items Table Rows (dynamic row height for custom tile photo width/height + automatic multi-page break)
         var currentY = tableTop + headerHeight
-        val rowHeight = if (showDeliveryStatus) 50f else 44f
+        val baseRowHeight = if (showDeliveryStatus) 50f else 44f
         val maxContentY = PAGE_HEIGHT - 105f
 
         fun startNextPage(drawTableHeader: Boolean) {
@@ -375,10 +376,42 @@ object PdfGenerator {
         }
 
         for (i in items.indices) {
+            val item = items[i]
+            val resolvedSize = PdfSizeDisplayConfig.resolveForTile(item.tileSize, pdfSizeConfig)
+            val ratio = resolvedSize.renderAspectRatioWtoH.coerceIn(0.10f, 15f)
+            val maxSafeThumbW = ((colPcsBxX - 74f) - (MARGIN + 20f)).coerceIn(42f, 220f)
+            val maxSafeThumbH = 380f
+
+            var renderW: Float
+            var renderH: Float
+            if (resolvedSize.customPdfWidthPt > 0f && resolvedSize.customPdfHeightPt > 0f) {
+                renderW = resolvedSize.customPdfWidthPt.coerceIn(18f, maxSafeThumbW)
+                renderH = resolvedSize.customPdfHeightPt.coerceIn(18f, maxSafeThumbH)
+            } else if (resolvedSize.customPdfWidthPt > 0f) {
+                renderW = resolvedSize.customPdfWidthPt.coerceIn(18f, maxSafeThumbW)
+                renderH = (renderW / ratio).coerceIn(18f, maxSafeThumbH)
+            } else if (resolvedSize.customPdfHeightPt > 0f) {
+                renderH = resolvedSize.customPdfHeightPt.coerceIn(18f, maxSafeThumbH)
+                renderW = (renderH * ratio).coerceIn(18f, maxSafeThumbW)
+            } else {
+                val baseW = 42f
+                val baseH = 34f
+                val thumbScale = if (resolvedSize.hasCustomScale) resolvedSize.scaleFactor.coerceAtLeast(0.25f) else 1.0f
+                val targetW = (baseW * thumbScale).coerceIn(18f, maxSafeThumbW)
+                val targetH = (baseH * thumbScale).coerceIn(18f, maxSafeThumbH)
+                if (targetW / targetH > ratio) {
+                    renderH = targetH
+                    renderW = (renderH * ratio).coerceIn(18f, maxSafeThumbW)
+                } else {
+                    renderW = targetW
+                    renderH = (renderW / ratio).coerceIn(18f, maxSafeThumbH)
+                }
+            }
+
+            val rowHeight = maxOf(baseRowHeight, renderH + 12f)
             if (currentY + rowHeight > maxContentY) {
                 startNextPage(drawTableHeader = true)
             }
-            val item = items[i]
             val isEven = i % 2 == 0
 
             // Zebra background
@@ -390,43 +423,18 @@ object PdfGenerator {
             paint.color = borderColor
             canvas.drawLine(MARGIN, currentY + rowHeight, rightX, currentY + rowHeight, paint)
 
+            val textCenterY = currentY + (rowHeight / 2f)
+
             // Index
             paint.color = textDark
             paint.typeface = Typeface.DEFAULT
             paint.textSize = 9f
             paint.textAlign = Paint.Align.LEFT
-            canvas.drawText("${i + 1}", MARGIN + 6f, currentY + 24f, paint)
+            canvas.drawText("${i + 1}", MARGIN + 6f, textCenterY + 3f, paint)
 
-            // Thumbnail Photo respecting user's custom PDF Size Display rules
-            val maxThumbW = 42f
-            val maxThumbH = 34f
-            val resolvedSize = PdfSizeDisplayConfig.resolveForTile(item.tileSize, pdfSizeConfig)
-            val ratio = resolvedSize.renderAspectRatioWtoH.coerceIn(0.4f, 2.5f)
-            val thumbScale = if (resolvedSize.hasCustomScale) resolvedSize.scaleFactor.coerceIn(0.55f, 1.0f) else 1.0f
-            val targetThumbW = maxThumbW * thumbScale
-            val targetThumbH = maxThumbH * thumbScale
-
-            var renderW: Float
-            var renderH: Float
-            if (targetThumbW / targetThumbH > ratio) {
-                renderH = targetThumbH
-                renderW = renderH * ratio
-            } else {
-                renderW = targetThumbW
-                renderH = renderW / ratio
-            }
-            if (renderW > maxThumbW) {
-                val s = maxThumbW / renderW
-                renderW *= s
-                renderH *= s
-            }
-            if (renderH > maxThumbH) {
-                val s = maxThumbH / renderH
-                renderW *= s
-                renderH *= s
-            }
-            val thumbLeft = MARGIN + 20f + (maxThumbW - renderW) / 2f
-            val thumbTop = currentY + 5f + (maxThumbH - renderH) / 2f
+            val photoSlotW = maxOf(42f, renderW)
+            val thumbLeft = MARGIN + 20f + (photoSlotW - renderW) / 2f
+            val thumbTop = currentY + (rowHeight - renderH) / 2f
             val thumbRect = RectF(thumbLeft, thumbTop, thumbLeft + renderW, thumbTop + renderH)
 
             var photoDrawn = false
@@ -446,12 +454,7 @@ object PdfGenerator {
             if (!photoDrawn) {
                 paint.color = if (item.isMarble) Color.rgb(254, 243, 199) else Color.rgb(241, 245, 249)
                 canvas.drawRoundRect(thumbRect, 3f, 3f, paint)
-                paint.color = if (item.isMarble) Color.rgb(217, 119, 6) else borderColor
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 0.8f
-                canvas.drawRoundRect(thumbRect, 3f, 3f, paint)
                 paint.style = Paint.Style.FILL
-
                 paint.color = if (item.isMarble) Color.rgb(146, 64, 14) else textMuted
                 paint.textSize = 6f
                 paint.textAlign = Paint.Align.CENTER
@@ -459,13 +462,17 @@ object PdfGenerator {
                 canvas.drawText(badgeTxt, thumbRect.centerX(), thumbRect.centerY() + 2.5f, paint)
             }
 
-            // Product Description & Size
+            // Product Description & Size (shifts right dynamically if user picked extra-wide custom photo)
+            val descStartX = maxOf(MARGIN + 72f, MARGIN + 20f + photoSlotW + 8f)
+            val availDescWidth = (colPcsBxX - 24f - descStartX).coerceAtLeast(60f)
+            val maxNameLen = (availDescWidth / 5.2f).toInt().coerceIn(14, if (showPrices) 28 else 42)
+            val blockStartY = currentY + ((rowHeight - (if (showDeliveryStatus) 36f else 24f)) / 2f)
+
             paint.textAlign = Paint.Align.LEFT
             paint.color = textDark
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             paint.textSize = 9.5f
-            val maxNameLen = if (showPrices) 28 else 40
-            canvas.drawText(item.tileName.take(maxNameLen), MARGIN + 72f, currentY + 16f, paint)
+            canvas.drawText(item.tileName.take(maxNameLen), descStartX, blockStartY + 10f, paint)
 
             paint.typeface = Typeface.DEFAULT
             paint.textSize = 7.8f
@@ -476,7 +483,7 @@ object PdfGenerator {
             } else {
                 "Code: ${item.tileCode} | Size: ${resolvedSize.sizeLabelForPdf}"
             }
-            canvas.drawText(detailsStr.take(if (showPrices) 40 else 58), MARGIN + 72f, currentY + 29f, paint)
+            canvas.drawText(detailsStr.take((maxNameLen * 1.35f).toInt().coerceAtLeast(18)), descStartX, blockStartY + 23f, paint)
 
             // Per-item Delivery Status line (Taken vs Pending) when switch is ON
             if (showDeliveryStatus) {
@@ -487,8 +494,8 @@ object PdfGenerator {
                     paint.color = confirmedGreen
                     canvas.drawText(
                         "✓ ले गए: ${item.deliveredBoxes} $unitShort" + (if (!item.isMarble && item.deliveredPieces > 0) "+${item.deliveredPieces} Pcs" else "") + " (पूरी डिलीवरी)",
-                        MARGIN + 72f,
-                        currentY + 41f,
+                        descStartX,
+                        blockStartY + 35f,
                         paint
                     )
                 } else {
@@ -497,8 +504,8 @@ object PdfGenerator {
                     val pendStr = "${item.pendingFullBoxes} $unitShort" + if (!item.isMarble && item.pendingLoosePieces > 0) "+${item.pendingLoosePieces} Pcs" else ""
                     canvas.drawText(
                         "ले गए: $takenStr  |  बाकी बची: $pendStr",
-                        MARGIN + 72f,
-                        currentY + 41f,
+                        descStartX,
+                        blockStartY + 35f,
                         paint
                     )
                 }
@@ -510,21 +517,21 @@ object PdfGenerator {
             paint.textSize = 9f
             if (item.isMarble) {
                 paint.typeface = Typeface.DEFAULT
-                canvas.drawText("${item.marblePieces} Pcs", colPcsBxX, currentY + 24f, paint)
+                canvas.drawText("${item.marblePieces} Pcs", colPcsBxX, textCenterY + 3f, paint)
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                canvas.drawText(String.format(Locale.US, "%.2f", item.marbleTotalSqFt), colBoxesX, currentY + 24f, paint)
+                canvas.drawText(String.format(Locale.US, "%.2f", item.marbleTotalSqFt), colBoxesX, textCenterY + 3f, paint)
                 paint.typeface = Typeface.DEFAULT
                 paint.textSize = 7.5f
-                canvas.drawText("Sq.Ft", colLooseX, currentY + 24f, paint)
+                canvas.drawText("Sq.Ft", colLooseX, textCenterY + 3f, paint)
                 paint.textSize = 9f
             } else {
                 paint.typeface = Typeface.DEFAULT
-                canvas.drawText("${item.piecesPerBox}", colPcsBxX, currentY + 24f, paint)
+                canvas.drawText("${item.piecesPerBox}", colPcsBxX, textCenterY + 3f, paint)
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                canvas.drawText("${item.fullBoxes}", colBoxesX, currentY + 24f, paint)
+                canvas.drawText("${item.fullBoxes}", colBoxesX, textCenterY + 3f, paint)
                 paint.typeface = Typeface.DEFAULT
                 val looseStr = if (item.loosePieces > 0) "${item.loosePieces} pcs" else "-"
-                canvas.drawText(looseStr, colLooseX, currentY + 24f, paint)
+                canvas.drawText(looseStr, colLooseX, textCenterY + 3f, paint)
             }
 
             if (showPrices) {
@@ -535,11 +542,11 @@ object PdfGenerator {
                 } else {
                     String.format(Locale.US, "₹%.2f", item.pricePerBox)
                 }
-                canvas.drawText(rateLabel, colRateX, currentY + 24f, paint)
+                canvas.drawText(rateLabel, colRateX, textCenterY + 3f, paint)
 
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 paint.color = navyPrimary
-                canvas.drawText(String.format(Locale.US, "₹%.2f", item.lineTotal), colTotalX, currentY + 24f, paint)
+                canvas.drawText(String.format(Locale.US, "₹%.2f", item.lineTotal), colTotalX, textCenterY + 3f, paint)
             }
 
             currentY += rowHeight

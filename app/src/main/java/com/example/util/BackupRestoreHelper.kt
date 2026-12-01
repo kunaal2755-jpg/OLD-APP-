@@ -153,18 +153,52 @@ object BackupRestoreHelper {
     }
 
     private fun extractEmbeddedImages(context: Context?, root: JSONObject): Map<String, String> {
-        if (context == null || !root.has("embeddedImages")) return emptyMap()
+        if (context == null) return emptyMap()
         val result = mutableMapOf<String, String>()
-        val obj = root.optJSONObject("embeddedImages") ?: return emptyMap()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            val b64 = obj.optString(key, "")
-            val savedPath = saveBase64ImageToLocalStorage(context, b64)
-            if (!savedPath.isNullOrBlank()) {
-                result[key] = savedPath
+
+        fun processImageObj(obj: JSONObject?) {
+            if (obj == null) return
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val b64 = obj.optString(key, "")
+                val savedPath = saveBase64ImageToLocalStorage(context, b64)
+                if (!savedPath.isNullOrBlank()) {
+                    result[key] = savedPath
+                }
             }
         }
+
+        if (root.has("embeddedImages")) {
+            processImageObj(root.optJSONObject("embeddedImages"))
+        }
+
+        // Download multi-chunk cloud tile images (used for cross-device login sync when many tiles exist)
+        if (root.has("cloudImageChunkUrls")) {
+            val urlsArr = root.optJSONArray("cloudImageChunkUrls")
+            if (urlsArr != null) {
+                for (i in 0 until urlsArr.length()) {
+                    val rawUrl = urlsArr.optString(i, "").trim()
+                    if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) continue
+                    try {
+                        val fetchUrl = if (rawUrl.contains("dpaste.org") && !rawUrl.endsWith("/raw")) "$rawUrl/raw" else rawUrl
+                        val conn = java.net.URL(fetchUrl).openConnection() as java.net.HttpURLConnection
+                        conn.requestMethod = "GET"
+                        conn.connectTimeout = 15000
+                        conn.readTimeout = 20000
+                        conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+                        if (conn.responseCode in 200..299) {
+                            val chunkText = conn.inputStream.bufferedReader().readText().trim()
+                            if (chunkText.startsWith("{")) {
+                                processImageObj(JSONObject(chunkText))
+                            }
+                        }
+                        conn.disconnect()
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+
         return result
     }
 
@@ -235,6 +269,8 @@ object BackupRestoreHelper {
             put("backupFolderName", settings.backupFolderName)
             put("driveWebhookUrl", settings.driveWebhookUrl)
             put("pdfSizeDisplayConfigJson", settings.pdfSizeDisplayConfigJson)
+            put("tilePreviewWidthPercent", settings.tilePreviewWidthPercent)
+            put("tilePreviewHeightDp", settings.tilePreviewHeightDp)
         }
         root.put("settings", settingsObj)
 
@@ -645,6 +681,8 @@ object BackupRestoreHelper {
             put("backupFolderName", settings.backupFolderName)
             put("driveWebhookUrl", settings.driveWebhookUrl)
             put("pdfSizeDisplayConfigJson", settings.pdfSizeDisplayConfigJson)
+            put("tilePreviewWidthPercent", settings.tilePreviewWidthPercent)
+            put("tilePreviewHeightDp", settings.tilePreviewHeightDp)
         }
         root.put("settings", settingsObj)
 
@@ -1044,7 +1082,9 @@ object BackupRestoreHelper {
                         backupFolderUri = s.optString("backupFolderUri", existing.backupFolderUri),
                         backupFolderName = s.optString("backupFolderName", existing.backupFolderName).ifBlank { "TilesAndMarbles_Backups" },
                         driveWebhookUrl = s.optString("driveWebhookUrl", existing.driveWebhookUrl),
-                        pdfSizeDisplayConfigJson = s.optString("pdfSizeDisplayConfigJson", existing.pdfSizeDisplayConfigJson)
+                        pdfSizeDisplayConfigJson = s.optString("pdfSizeDisplayConfigJson", existing.pdfSizeDisplayConfigJson),
+                        tilePreviewWidthPercent = s.optInt("tilePreviewWidthPercent", existing.tilePreviewWidthPercent).coerceIn(30, 100),
+                        tilePreviewHeightDp = s.optInt("tilePreviewHeightDp", existing.tilePreviewHeightDp).coerceAtLeast(0)
                     )
                     database.shopSettingsDao().saveSettings(settings)
                 }

@@ -61,7 +61,9 @@ data class PdfSizeDisplayRule(
     val orientation: String = PdfTileOrientation.LANDSCAPE.key,
     val customWidthRatio: Float = 0f,
     val customHeightRatio: Float = 0f,
-    val boxScalePercent: Int = 0, // 0 = Auto based on physical size, else 40..100
+    val boxScalePercent: Int = 0, // 0 = Auto based on physical size, else unlimited custom % (e.g., 10..500+)
+    val customPdfWidthPt: Float = 0f, // 0 = Auto, else unlimited custom width in PDF points (pt)
+    val customPdfHeightPt: Float = 0f, // 0 = Auto, else unlimited custom height in PDF points (pt)
     val imageFitMode: String = PdfImageScaleMode.FIT_BOX.key,
     val textMode: String = PdfSizeTextMode.DEFAULT.key,
     val showDimensionBadge: Boolean = true
@@ -102,6 +104,8 @@ data class PdfSizeDisplayConfig(
                 put("customWidthRatio", rule.customWidthRatio.toDouble())
                 put("customHeightRatio", rule.customHeightRatio.toDouble())
                 put("boxScalePercent", rule.boxScalePercent)
+                put("customPdfWidthPt", rule.customPdfWidthPt.toDouble())
+                put("customPdfHeightPt", rule.customPdfHeightPt.toDouble())
                 put("imageFitMode", rule.imageFitMode)
                 put("textMode", rule.textMode)
                 put("showDimensionBadge", rule.showDimensionBadge)
@@ -142,6 +146,8 @@ data class PdfSizeDisplayConfig(
                             customWidthRatio = ro.optDouble("customWidthRatio", 0.0).toFloat(),
                             customHeightRatio = ro.optDouble("customHeightRatio", 0.0).toFloat(),
                             boxScalePercent = ro.optInt("boxScalePercent", 0),
+                            customPdfWidthPt = ro.optDouble("customPdfWidthPt", 0.0).toFloat(),
+                            customPdfHeightPt = ro.optDouble("customPdfHeightPt", 0.0).toFloat(),
                             imageFitMode = ro.optString("imageFitMode", PdfImageScaleMode.FIT_BOX.key),
                             textMode = ro.optString("textMode", PdfSizeTextMode.DEFAULT.key),
                             showDimensionBadge = ro.optBoolean("showDimensionBadge", true)
@@ -187,13 +193,13 @@ data class PdfSizeDisplayConfig(
             }
 
             val renderRatioWtoH = when (orientation) {
-                PdfTileOrientation.LANDSCAPE -> baseLandscapeRatio.coerceIn(1f, 3.0f)
-                PdfTileOrientation.PORTRAIT -> (1f / baseLandscapeRatio).coerceIn(0.35f, 1f)
+                PdfTileOrientation.LANDSCAPE -> baseLandscapeRatio.coerceIn(1f, 20f)
+                PdfTileOrientation.PORTRAIT -> (1f / baseLandscapeRatio).coerceIn(0.05f, 1f)
                 PdfTileOrientation.SQUARE -> 1f
                 PdfTileOrientation.CUSTOM -> {
                     val cw = rule?.customWidthRatio ?: 0f
                     val ch = rule?.customHeightRatio ?: 0f
-                    if (cw > 0f && ch > 0f) (cw / ch).coerceIn(0.35f, 3.0f) else baseLandscapeRatio
+                    if (cw > 0f && ch > 0f) (cw / ch).coerceIn(0.05f, 20f) else baseLandscapeRatio
                 }
             }
 
@@ -209,14 +215,14 @@ data class PdfSizeDisplayConfig(
             val displayWFt = displayWIn / 12f
             val displayHFt = displayHIn / 12f
 
-            val isCustomScale = rule != null && rule.boxScalePercent in 40..100
+            val isCustomScale = rule != null && rule.boxScalePercent > 0
             val defaultScale = when {
                 baseDim.widthFeet >= 3.5f || baseDim.heightFeet >= 3.5f -> 1.0f
                 (baseDim.widthFeet in 1.2f..1.8f && baseDim.heightFeet in 0.9f..1.6f) -> 0.84f
                 else -> (baseDim.widthFeet / 4f).coerceIn(0.65f, 0.92f)
             }
             val scaleFactor = if (isCustomScale) {
-                (rule!!.boxScalePercent / 100f).coerceIn(0.40f, 1.0f)
+                (rule!!.boxScalePercent / 100f).coerceAtLeast(0.10f)
             } else {
                 defaultScale
             }
@@ -274,7 +280,9 @@ data class PdfSizeDisplayConfig(
                 heightFeet = displayHFt,
                 widthInches = displayWIn,
                 heightInches = displayHIn,
-                areaSqFtPerPiece = baseDim.areaSqFtPerPiece
+                areaSqFtPerPiece = baseDim.areaSqFtPerPiece,
+                customPdfWidthPt = (rule?.customPdfWidthPt ?: 0f).coerceAtLeast(0f),
+                customPdfHeightPt = (rule?.customPdfHeightPt ?: 0f).coerceAtLeast(0f)
             )
         }
 
@@ -329,5 +337,7 @@ data class ResolvedPdfTileDisplay(
     val heightFeet: Float,
     val widthInches: Float,
     val heightInches: Float,
-    val areaSqFtPerPiece: Float
+    val areaSqFtPerPiece: Float,
+    val customPdfWidthPt: Float = 0f,
+    val customPdfHeightPt: Float = 0f
 )

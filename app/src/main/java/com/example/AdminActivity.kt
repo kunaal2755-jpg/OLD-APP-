@@ -6,11 +6,21 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.rememberAsyncImagePainter
+import java.io.ByteArrayOutputStream
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -283,6 +293,7 @@ private fun AdminAppContent(
     val scope = rememberCoroutineScope()
 
     val usersList by repository.allUsers.collectAsStateWithLifecycle(initialValue = emptyList())
+    val liveAdminConfig by repository.adminGlobalConfig.collectAsStateWithLifecycle(initialValue = null)
 
     var isCloudSyncing by remember { mutableStateOf(false) }
 
@@ -800,9 +811,10 @@ private fun AdminAppContent(
                             scope.launch(Dispatchers.IO) {
                                 val targetActive = !user.isActive
                                 val ok = repository.updateUserStatus(user.id, targetActive, context)
+                                val delaySecs = (liveAdminConfig?.sessionCheckIntervalSeconds ?: 2).coerceIn(1, 60)
                                 val msg = when {
                                     targetActive && ok -> "✅ यूजर अनब्लॉक (Active) हुआ — User App तुरंत चालू होगा!"
-                                    !targetActive && ok -> "🚫 यूजर ब्लॉक हुआ — User App 3 सेकंड में ऑटो-लॉगआउट होगा!"
+                                    !targetActive && ok -> "🚫 यूजर ब्लॉक हुआ — User App $delaySecs सेकंड में ऑटो-लॉगआउट होगा!"
                                     targetActive -> "⚠️ लोकल अनब्लॉक हुआ, पर क्लाउड सिंक विफल (इंटरनेट जांचें)"
                                     else -> "⚠️ लोकल ब्लॉक हुआ, पर क्लाउड सिंक विफल (इंटरनेट जांचें)"
                                 }
@@ -1150,8 +1162,77 @@ private fun AdminAppContent(
         var tgTestingStatus by remember { mutableStateOf<String?>(null) }
         var isTgTesting by remember { mutableStateOf(false) }
 
-        // In-App Update & Branding State
+        // In-App Update, Branding, Auto-Logout Delay & Live User App Logo State
         var brandAppNameInput by remember(config) { mutableStateOf(config.brandAppName) }
+        var sessionCheckIntervalInput by remember(config) { mutableStateOf(config.sessionCheckIntervalSeconds.coerceIn(1, 60).toString()) }
+        var brandLogoUpdatedAt by remember(config) { mutableStateOf(config.brandAppLogoUpdatedAt) }
+        var localBrandLogoPath by remember {
+            mutableStateOf(com.example.util.PermanentVaultHelper.getLocalAdminBrandLogoPath(context))
+        }
+        var isUploadingBrandLogo by remember { mutableStateOf(false) }
+
+        val brandLogoPickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri: Uri? ->
+            if (uri != null) {
+                isUploadingBrandLogo = true
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        if (rawBytes == null || rawBytes.isEmpty()) {
+                            isUploadingBrandLogo = false
+                            onShowMessage("❌ लोगो फ़ाइल पढ़ने में त्रुटि")
+                            return@launch
+                        }
+                        val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                        if (bmp == null) {
+                            isUploadingBrandLogo = false
+                            onShowMessage("❌ कृपया वैध इमेज चुनें")
+                            return@launch
+                        }
+                        val maxSide = 256
+                        val scale = minOf(1f, maxSide.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
+                        val scaled = if (scale < 1f) {
+                            Bitmap.createScaledBitmap(
+                                bmp,
+                                (bmp.width * scale).toInt().coerceAtLeast(1),
+                                (bmp.height * scale).toInt().coerceAtLeast(1),
+                                true
+                            )
+                        } else bmp
+                        val baos = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                        if (scaled !== bmp) scaled.recycle()
+                        bmp.recycle()
+                        val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                        val uploaded = com.example.util.PermanentVaultHelper.publishAdminBrandLogo(b64)
+                        val ts = System.currentTimeMillis()
+                        val savedLocal = com.example.util.PermanentVaultHelper.saveLocalAdminBrandLogo(context, b64, ts)
+                        val cfgWithLogo = config.copy(
+                            brandAppName = brandAppNameInput.trim().ifBlank { "TILES AND MARBLES" },
+                            sessionCheckIntervalSeconds = (sessionCheckIntervalInput.trim().toIntOrNull() ?: 2).coerceIn(1, 60),
+                            brandAppLogoUpdatedAt = ts
+                        )
+                        repository.saveAdminGlobalConfig(context, cfgWithLogo)
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            localBrandLogoPath = savedLocal
+                            brandLogoUpdatedAt = ts
+                            isUploadingBrandLogo = false
+                            onShowMessage(
+                                if (uploaded) "✅ नया यूजर ऐप लोगो लाइव अपडेट हो गया! सभी यूजर्स को कुछ सेकंड में दिखेगा।"
+                                else "⚠️ लोगो लोकल सेव हुआ, क्लाउड अपलोड हेतु इंटरनेट जांचें।"
+                            )
+                        }
+                    } catch (e: Exception) {
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            isUploadingBrandLogo = false
+                            onShowMessage("❌ लोगो अपलोड त्रुटि: ${e.localizedMessage ?: ""}")
+                        }
+                    }
+                }
+            }
+        }
+
         var latestVersionCodeInput by remember(config) { mutableStateOf(config.latestAppVersionCode.toString()) }
         var latestVersionNameInput by remember(config) { mutableStateOf(config.latestAppVersionName) }
         var latestDownloadUrlInput by remember(config) { mutableStateOf(config.latestApkDownloadUrl) }
@@ -1227,6 +1308,160 @@ private fun AdminAppContent(
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                }
+
+                                // Live User App Logo Control (Changes User App Logo Remotely Anytime)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xFFEFF6FF),
+                                    border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "🖼️ यूजर ऐप लोगो नियंत्रण (Live User App Logo)",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            color = Color(0xFF1E3A8A)
+                                        )
+                                        Text(
+                                            text = "यहाँ से जब चाहें यूजर ऐप का लोगो बदलें (लॉगिन, डैशबोर्ड व PDF बिल पर अपने आप अपडेट होगा)",
+                                            fontSize = 10.5.sp,
+                                            color = Color(0xFF475569)
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(54.dp)
+                                                    .clip(CircleShape)
+                                                    .background(PureWhite)
+                                                    .border(1.5.dp, activeThemeColor, CircleShape)
+                                            ) {
+                                                if (!localBrandLogoPath.isNullOrBlank()) {
+                                                    Image(
+                                                        painter = rememberAsyncImagePainter(localBrandLogoPath),
+                                                        contentDescription = "User App Logo",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Store,
+                                                        contentDescription = null,
+                                                        tint = activeThemeColor,
+                                                        modifier = Modifier.size(28.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Column(
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        brandLogoPickerLauncher.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    },
+                                                    enabled = !isUploadingBrandLogo,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = activeThemeColor),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = if (isUploadingBrandLogo) "अपलोड हो रहा..." else "🖼️ नया लोगो चुनें (Change Logo)",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = PureWhite
+                                                    )
+                                                }
+                                                if (!localBrandLogoPath.isNullOrBlank() || brandLogoUpdatedAt > 0L) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            isUploadingBrandLogo = true
+                                                            scope.launch(Dispatchers.IO) {
+                                                                com.example.util.PermanentVaultHelper.publishAdminBrandLogo("")
+                                                                com.example.util.PermanentVaultHelper.saveLocalAdminBrandLogo(context, null, 0L)
+                                                                val resetCfg = config.copy(brandAppLogoUpdatedAt = 0L)
+                                                                repository.saveAdminGlobalConfig(context, resetCfg)
+                                                                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                                                    localBrandLogoPath = null
+                                                                    brandLogoUpdatedAt = 0L
+                                                                    isUploadingBrandLogo = false
+                                                                    onShowMessage("✅ यूजर ऐप लोगो डिफ़ॉल्ट पर रीसेट हो गया!")
+                                                                }
+                                                            }
+                                                        },
+                                                        enabled = !isUploadingBrandLogo,
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Text("डिफ़ॉल्ट लोगो रीसेट करें", fontSize = 11.sp, color = StatusError)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Configurable Block Auto-Logout Delay (1s / 2s / 5s / 10s / Custom)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xFFFEF2F2),
+                                    border = BorderStroke(1.dp, Color(0xFFFECACA)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "⚡ ब्लॉक होने पर ऑटो-लॉगआउट समय (Auto-Logout Delay)",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            color = Color(0xFF991B1B)
+                                        )
+                                        Text(
+                                            text = "यूजर को ब्लॉक करने के कितने सेकंड बाद वह User App से अपने आप लॉगआउट हो जाए:",
+                                            fontSize = 10.5.sp,
+                                            color = Color(0xFF7F1D1D)
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                                        ) {
+                                            listOf(
+                                                "1" to "1 सेकंड (तुरंत)",
+                                                "2" to "2 सेकंड",
+                                                "5" to "5 सेकंड",
+                                                "10" to "10 सेकंड"
+                                            ).forEach { (sec, label) ->
+                                                FilterChip(
+                                                    selected = sessionCheckIntervalInput == sec,
+                                                    onClick = { sessionCheckIntervalInput = sec },
+                                                    label = { Text(label, fontSize = 11.sp) }
+                                                )
+                                            }
+                                        }
+                                        OutlinedTextField(
+                                            value = sessionCheckIntervalInput,
+                                            onValueChange = { raw ->
+                                                val digits = raw.filter { it.isDigit() }
+                                                if (digits.length <= 2) sessionCheckIntervalInput = digits
+                                            },
+                                            label = { Text("कस्टम सेकंड (1 से 60 सेकंड)") },
+                                            placeholder = { Text("2") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                 }
 
                                 // USER APP SYSTEM CONTROLS
@@ -1712,6 +1947,8 @@ private fun AdminAppContent(
                                                 showBroadcastAnnouncement = showBroadcast,
                                                 recycleBinRetentionDays = retentionDays,
                                                 brandAppName = brandAppNameInput.trim().ifBlank { "TILES AND MARBLES" },
+                                                sessionCheckIntervalSeconds = (sessionCheckIntervalInput.trim().toIntOrNull() ?: 2).coerceIn(1, 60),
+                                                brandAppLogoUpdatedAt = brandLogoUpdatedAt,
                                                 latestAppVersionCode = latestVersionCodeInput.trim().toIntOrNull() ?: config.latestAppVersionCode,
                                                 latestAppVersionName = latestVersionNameInput.trim().ifBlank { "1.0.0" },
                                                 latestApkDownloadUrl = latestDownloadUrlInput.trim(),
@@ -1828,6 +2065,8 @@ private fun AdminAppContent(
                             adminEmail = adminEmailInput.trim(),
                             recycleBinRetentionDays = retentionDays,
                             brandAppName = brandAppNameInput.trim().ifBlank { "TILES AND MARBLES" },
+                            sessionCheckIntervalSeconds = (sessionCheckIntervalInput.trim().toIntOrNull() ?: 2).coerceIn(1, 60),
+                            brandAppLogoUpdatedAt = brandLogoUpdatedAt,
                             latestAppVersionCode = latestVersionCodeInput.trim().toIntOrNull() ?: config.latestAppVersionCode,
                             latestAppVersionName = latestVersionNameInput.trim().ifBlank { "1.0.0" },
                             latestApkDownloadUrl = latestDownloadUrlInput.trim(),
@@ -1850,7 +2089,8 @@ private fun AdminAppContent(
 
                         scope.launch(Dispatchers.IO) {
                             val ok = repository.saveAdminGlobalConfig(context, updatedConfig)
-                            onShowMessage(if (ok) "✅ सभी एडमिन नियंत्रण लाइव क्लाउड पर सिंक हुए (User App 5 सेकंड में अपडेट होगा)!" else "⚠️ सेटिंग्स लोकल सेव हुईं, पर क्लाउड सिंक विफल (इंटरनेट जांचें)")
+                            val delaySecs = updatedConfig.sessionCheckIntervalSeconds
+                            onShowMessage(if (ok) "✅ सभी एडमिन नियंत्रण लाइव क्लाउड पर सिंक हुए (User App $delaySecs सेकंड में अपडेट होगा)!" else "⚠️ सेटिंग्स लोकल सेव हुईं, पर क्लाउड सिंक विफल (इंटरनेट जांचें)")
                         }
                         showSettingsDialog = false
                     },

@@ -266,8 +266,13 @@ fun PdfSizeCustomizationSection(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val scalePct = (resolved.scaleFactor * 100f).roundToInt()
+                                val dimExtra = if (resolved.customPdfWidthPt > 0f || resolved.customPdfHeightPt > 0f) {
+                                    " • ${resolved.customPdfWidthPt.toInt()}×${resolved.customPdfHeightPt.toInt()}pt"
+                                } else {
+                                    " • आकार: $scalePct%"
+                                }
                                 Text(
-                                    text = "${resolved.orientation.shortLabel} • आकार: $scalePct% • ${if (resolved.imageFitMode == PdfImageScaleMode.CENTER_CROP) "Crop" else "Fit"}",
+                                    text = "${resolved.orientation.shortLabel}$dimExtra • ${if (resolved.imageFitMode == PdfImageScaleMode.CENTER_CROP) "Crop" else "Fit"}",
                                     fontSize = 10.5.sp,
                                     color = Color(0xFF64748B)
                                 )
@@ -454,13 +459,27 @@ private fun PdfSizeRuleEditorDialog(
             }
         )
     }
-    var scalePercent by remember(normKey) {
-        mutableFloatStateOf(
-            if ((existingRule?.boxScalePercent ?: 0) in 40..100) {
-                existingRule!!.boxScalePercent.toFloat()
+    var scalePercentInput by remember(normKey) {
+        mutableStateOf(
+            if ((existingRule?.boxScalePercent ?: 0) > 0) {
+                existingRule!!.boxScalePercent.toString()
             } else {
-                (initialResolved.scaleFactor * 100f).coerceIn(40f, 100f)
+                (initialResolved.scaleFactor * 100f).roundToInt().toString()
             }
+        )
+    }
+    var customPdfWidthInput by remember(normKey) {
+        mutableStateOf(
+            if ((existingRule?.customPdfWidthPt ?: 0f) > 0f) {
+                PdfSizeDisplayConfig.formatTrimmedFloat(existingRule!!.customPdfWidthPt)
+            } else ""
+        )
+    }
+    var customPdfHeightInput by remember(normKey) {
+        mutableStateOf(
+            if ((existingRule?.customPdfHeightPt ?: 0f) > 0f) {
+                PdfSizeDisplayConfig.formatTrimmedFloat(existingRule!!.customPdfHeightPt)
+            } else ""
         )
     }
     var imageFitMode by remember(normKey) {
@@ -476,13 +495,19 @@ private fun PdfSizeRuleEditorDialog(
         mutableStateOf(existingRule?.showDimensionBadge ?: true)
     }
 
+    val parsedScalePct = (scalePercentInput.toIntOrNull() ?: 100).coerceAtLeast(10)
+    val parsedCustomPdfW = customPdfWidthInput.toFloatOrNull()?.coerceAtLeast(0f) ?: 0f
+    val parsedCustomPdfH = customPdfHeightInput.toFloatOrNull()?.coerceAtLeast(0f) ?: 0f
+
     val previewRule = PdfSizeDisplayRule(
         sizeKey = normKey,
         customDisplayLabel = customLabelInput.trim(),
         orientation = orientation.key,
         customWidthRatio = customWInput.toFloatOrNull() ?: 0f,
         customHeightRatio = customHInput.toFloatOrNull() ?: 0f,
-        boxScalePercent = scalePercent.roundToInt().coerceIn(40, 100),
+        boxScalePercent = parsedScalePct,
+        customPdfWidthPt = parsedCustomPdfW,
+        customPdfHeightPt = parsedCustomPdfH,
         imageFitMode = imageFitMode.key,
         textMode = textMode.key,
         showDimensionBadge = showDimensionBadge
@@ -491,12 +516,17 @@ private fun PdfSizeRuleEditorDialog(
         PdfSizeDisplayConfig.resolveForTile(rawSize, config.withRule(previewRule))
     }
 
-    // Live animated dimensions inside a 210dp x 116dp mock PDF card frame
+    // Live animated dimensions inside a 210dp x 116dp mock PDF frame
     val maxPreviewW = 196f
     val maxPreviewH = 104f
-    val pRatio = previewResolved.renderAspectRatioWtoH.coerceIn(0.35f, 3.0f)
-    val targetW = maxPreviewW * previewResolved.scaleFactor
-    val targetH = maxPreviewH * previewResolved.scaleFactor
+    val pRatio = if (parsedCustomPdfW > 0f && parsedCustomPdfH > 0f) {
+        (parsedCustomPdfW / parsedCustomPdfH).coerceIn(0.2f, 5.0f)
+    } else {
+        previewResolved.renderAspectRatioWtoH.coerceIn(0.2f, 5.0f)
+    }
+    val clampedPreviewScale = previewResolved.scaleFactor.coerceIn(0.25f, 1.0f)
+    val targetW = maxPreviewW * clampedPreviewScale
+    val targetH = maxPreviewH * clampedPreviewScale
     val calcW: Float
     val calcH: Float
     if (targetW / targetH > pRatio) {
@@ -506,8 +536,8 @@ private fun PdfSizeRuleEditorDialog(
         calcW = targetW
         calcH = calcW / pRatio
     }
-    val animW by animateDpAsState(targetValue = calcW.coerceIn(32f, maxPreviewW).dp, label = "previewW")
-    val animH by animateDpAsState(targetValue = calcH.coerceIn(32f, maxPreviewH).dp, label = "previewH")
+    val animW by animateDpAsState(targetValue = calcW.coerceIn(24f, maxPreviewW).dp, label = "previewW")
+    val animH by animateDpAsState(targetValue = calcH.coerceIn(24f, maxPreviewH).dp, label = "previewH")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -671,37 +701,51 @@ private fun PdfSizeRuleEditorDialog(
                     }
                 }
 
-                // 2. Box Scale Slider
-                Column {
+                // 2. Unlimited Custom Width, Height & Scale %
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "2. PDF टाइल फोटो की चौड़ाई और ऊंचाई (Unlimited Custom Size):",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = primaryColor
+                    )
                     Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "2. PDF में फोटो बॉक्स का आकार (Size Scale):",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            color = primaryColor
+                        OutlinedTextField(
+                            value = customPdfWidthInput,
+                            onValueChange = { customPdfWidthInput = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("चौड़ाई (Width pt)") },
+                            placeholder = { Text("ऑटो (0)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = "${scalePercent.roundToInt()}%",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            color = primaryColor
+                        OutlinedTextField(
+                            value = customPdfHeightInput,
+                            onValueChange = { customPdfHeightInput = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("ऊंचाई (Height pt)") },
+                            placeholder = { Text("ऑटो (0)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    Slider(
-                        value = scalePercent,
-                        onValueChange = { scalePercent = it },
-                        valueRange = 40f..100f,
-                        steps = 11,
-                        colors = SliderDefaults.colors(
-                            thumbColor = primaryColor,
-                            activeTrackColor = primaryColor
-                        )
+                    OutlinedTextField(
+                        value = scalePercentInput,
+                        onValueChange = { scalePercentInput = it.filter { c -> c.isDigit() } },
+                        label = { Text("स्केल % (Scale % — अनलिमिटेड, जैसे 80, 120, 200)") },
+                        placeholder = { Text("100") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "बड़ी टाइल (2X4) के लिए 95-100% और छोटी टाइल (12X18) के लिए 65-85% रख सकते हैं",
+                        text = "कोई लिमिट नहीं! आप Width/Height में कोई भी संख्या (जैसे 150, 250, 400) या Scale % डाल सकते हैं (0 = ऑटो, बिना किसी बॉक्स बॉर्डर के फोटो दिखेगी)",
                         fontSize = 10.sp,
                         color = Color(0xFF64748B)
                     )

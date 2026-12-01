@@ -53,7 +53,10 @@ data class ShopSettings(
     val backupFolderName: String = "TilesAndMarbles_Backups", // Custom folder inside Downloads/
     val driveWebhookUrl: String = "", // Optional Google Apps Script Web App URL for unattended Google Drive + Email upload
     // Custom PDF Tile Size Display Configuration (JSON)
-    val pdfSizeDisplayConfigJson: String = ""
+    val pdfSizeDisplayConfigJson: String = "",
+    // Inventory Tile Image Full-Screen / Enlarged Preview Size Settings
+    val tilePreviewWidthPercent: Int = 94,
+    val tilePreviewHeightDp: Int = 460
 )
 
 @Entity(tableName = "size_pricing")
@@ -403,7 +406,10 @@ data class AdminGlobalConfig(
     val telegramAlertSalaryAdvance: Boolean = true,
     val telegramAlertNewProduct: Boolean = true,
     val telegramAlertInvoiceDeleted: Boolean = true,
-    val telegramAlertUserAction: Boolean = true
+    val telegramAlertUserAction: Boolean = true,
+    // Admin-configurable User App block/logout polling speed & live brand logo sync
+    val sessionCheckIntervalSeconds: Int = 2,
+    val brandAppLogoUpdatedAt: Long = 0L
 )
 
 

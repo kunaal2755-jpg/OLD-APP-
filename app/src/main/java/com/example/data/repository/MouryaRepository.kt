@@ -82,12 +82,16 @@ class MouryaRepository(val database: AppDatabase) {
     val allSizePricings: Flow<List<SizePricing>> = sizePricingDao.getAllPricings()
 
     suspend fun saveSizePricing(sizeName: String, pricePerBox: Double, piecesPerBox: Int = 0): Long {
-        val existing = sizePricingDao.getPricingForSize(sizeName.trim())
+        val clean = sizeName.trim()
+        val normKey = com.example.util.PdfSizeDisplayConfig.normalizeSizeKey(clean)
+        val existing = sizePricingDao.getAllPricingsSync().find {
+            com.example.util.PdfSizeDisplayConfig.normalizeSizeKey(it.sizeName) == normKey
+        } ?: sizePricingDao.getPricingForSize(clean)
         return if (existing != null) {
-            sizePricingDao.update(existing.copy(defaultPricePerBox = pricePerBox, defaultPiecesPerBox = piecesPerBox))
+            sizePricingDao.update(existing.copy(sizeName = clean, defaultPricePerBox = pricePerBox, defaultPiecesPerBox = piecesPerBox))
             existing.id
         } else {
-            sizePricingDao.insert(SizePricing(sizeName = sizeName.trim(), defaultPricePerBox = pricePerBox, defaultPiecesPerBox = piecesPerBox))
+            sizePricingDao.insert(SizePricing(sizeName = clean, defaultPricePerBox = pricePerBox, defaultPiecesPerBox = piecesPerBox))
         }
     }
 
@@ -96,13 +100,17 @@ class MouryaRepository(val database: AppDatabase) {
     }
 
     suspend fun getPricingForSize(sizeName: String): Double? {
-        return sizePricingDao.getPricingForSize(sizeName.trim())?.defaultPricePerBox
+        val normKey = com.example.util.PdfSizeDisplayConfig.normalizeSizeKey(sizeName.trim())
+        return sizePricingDao.getAllPricingsSync().find {
+            com.example.util.PdfSizeDisplayConfig.normalizeSizeKey(it.sizeName) == normKey
+        }?.defaultPricePerBox
     }
 
     suspend fun updateProductsOfSize(sizeName: String, newPrice: Double, newPiecesPerBox: Int): Int {
         val allProds = productDao.getAllProductsSync()
+        val normKey = com.example.util.PdfSizeDisplayConfig.normalizeSizeKey(sizeName.trim())
         var count = 0
-        allProds.filter { it.size.equals(sizeName.trim(), ignoreCase = true) }.forEach { prod ->
+        allProds.filter { com.example.util.PdfSizeDisplayConfig.normalizeSizeKey(it.size) == normKey }.forEach { prod ->
             val updated = prod.copy(
                 defaultSellingPrice = if (newPrice > 0) newPrice else prod.defaultSellingPrice,
                 piecesPerBox = if (newPiecesPerBox > 0) newPiecesPerBox else prod.piecesPerBox
@@ -1749,14 +1757,40 @@ class MouryaRepository(val database: AppDatabase) {
     }
 
     // ------------------------------------------------------------------------
-    // Multi-Device Cloud Sync & Backup Snapshot (Survives Clear Data & Device Switch)
+    // Strict Per-User Data Isolation + Multi-Device Cloud Sync
     // ------------------------------------------------------------------------
+    suspend fun clearBusinessDataForUserSwitch(user: com.example.data.model.AppUser) {
+        database.withTransaction {
+            orderReturnExchangeDao.clearAll()
+            orderDeliveryDao.clearAll()
+            orderItemDao.clearAll()
+            orderDao.clearAll()
+            productDao.clearAll()
+            customerDao.clearAll()
+            stockMovementDao.clearAll()
+            staffDao.clearAllAttendance()
+            staffDao.clearAllPayments()
+            staffDao.clearAllSettlements()
+            staffDao.clearAllStaff()
+            recycleBinDao.clearAll()
+            settingsDao.saveSettings(
+                ShopSettings(
+                    shopName = user.shopName.ifBlank { "TILES AND MARBLES" },
+                    ownerName = user.name,
+                    ownerPhone = user.phone,
+                    address = user.address
+                )
+            )
+        }
+        ensureDefaultLocationsExist()
+    }
+
     suspend fun syncCloudBackupForUser(context: Context, userPhone: String): Result<String> {
         return com.example.util.PermanentVaultHelper.saveShopSnapshot(context, database, userPhone)
     }
 
     suspend fun restoreCloudBackupForUser(context: Context, userPhone: String): Result<Boolean> {
-        return com.example.util.PermanentVaultHelper.restoreShopSnapshot(context, database, userPhone)
+        return com.example.util.PermanentVaultHelper.restoreShopSnapshot(context, database, userPhone, forceCloud = true)
     }
 
     val sizePricings = allSizePricings
