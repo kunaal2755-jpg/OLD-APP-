@@ -32,13 +32,14 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Find Android Project
+        shell: bash
         run: |
           SETTINGS_FILE=$(find . -maxdepth 5 \
             \( -name settings.gradle -o -name settings.gradle.kts \) \
             -not -path './.git/*' | head -n 1)
 
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "ERROR: settings.gradle not found"
+            echo "ERROR: Android settings.gradle not found"
             exit 1
           fi
 
@@ -47,12 +48,32 @@ jobs:
           echo "Android project found: $PROJECT_DIR"
 
       - name: Create Gradle Wrapper
+        shell: bash
         run: |
           cd "$PROJECT_DIR"
           gradle wrapper --gradle-version 9.3.1
           chmod +x gradlew
 
+      - name: Generate Debug Keystore
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair \
+              -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Build Debug APK
+        shell: bash
         run: |
           cd "$PROJECT_DIR"
           ./gradlew assembleDebug
@@ -63,3 +84,4 @@ jobs:
           name: Android-APK-Files
           path: '**/build/outputs/apk/debug/*.apk'
           if-no-files-found: error
+          retention-days: 14
